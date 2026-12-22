@@ -348,9 +348,15 @@ static void scan_dir(ScanState *state, const char *dir, int depth)
                     ce->mtime_sec == mtime_sec &&
                     ce->mtime_nsec == mtime_nsec) {
                     /* Cache hit: move ownership to new cache. */
-                    g_hash_table_steal(state->old_cache, path);
-                    g_hash_table_insert(state->new_cache, g_strdup(path), ce);
-                    g_ptr_array_add(state->out, info_from_cache(path, ce));
+                    gpointer old_key = NULL, old_value = NULL;
+                    if (g_hash_table_steal_extended(state->old_cache, path,
+                                                    &old_key, &old_value)) {
+                        g_free(old_key); /* new_cache owns a fresh key copy */
+                        ce = old_value;
+                        g_hash_table_insert(state->new_cache,
+                                            g_strdup(path), ce);
+                        g_ptr_array_add(state->out, info_from_cache(path, ce));
+                    }
                 } else {
                     if (ce)
                         g_hash_table_remove(state->old_cache, path);

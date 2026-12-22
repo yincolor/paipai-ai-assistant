@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config \
+            libgtk-4-dev libjson-glib-dev python3
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DADA_BUILD_TESTS=ON
+          cmake --build build -j
+      - name: Test (Debug)
+        run: ctest --test-dir build --output-on-failure
+      - name: Build and test with ASan/UBSan/LSan
+        run: |
+          cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DADA_ASAN=ON \
+            -DADA_BUILD_TESTS=ON
+          cmake --build build-asan -j
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+          UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+            ctest --test-dir build-asan --output-on-failure
+
+  packages:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config \
+            libgtk-4-dev libjson-glib-dev python3 dpkg-dev
+      - name: Build tgz, deb, rpm
+        run: packaging/build-packages.sh
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: paipai-ai-assistant-packages
+          path: dist/*

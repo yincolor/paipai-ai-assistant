@@ -2,7 +2,7 @@
 
 **派派AI助手 — AI 桌面窗口客户端**
 
-纯 C11 + GTK4 编写的 PI Agent RPC 桌面客户端。程序把 `pi --mode rpc` 作为常驻子进程，
+纯 C11 + GTK4 编写的 PI Agent RPC 桌面客户端。打开会话时启动 `pi --mode rpc` 子进程，
 通过 stdin/stdout 上的 JSONL 协议通信，在原生 GTK4 窗口中呈现对话气泡、可折叠思考过程、
 工具事件、会话管理与插件管理。
 
@@ -11,7 +11,13 @@
 ### 对话与会话
 - **左侧会话栏**：自动扫描 `~/.pi/agent/sessions`（可用配置项 `session_dir` 覆盖），
   按时间倒序展示会话名称/首条消息摘要、工作目录与模型；支持搜索、刷新、点击切换、
-  新建会话、选定目录新建会话、重命名（`set_session_name`）与删除（二次确认）。
+  在选定目录新建会话、重命名（`set_session_name`）与删除（二次确认）。
+  启动时不自动创建空白会话、也不启动 pi 进程，右侧显示空状态提示；
+  打开历史会话或点击“在选定目录新建会话”后才启动 pi 并显示右侧对话区：
+  顶层为会话工具栏（模型、思考等级、自动压缩/重试、统计、停止/重启、退出当前会话），
+  中层为对话显示区，底层为输入工具栏、输入框与发送按钮。
+  当前会话在左侧列表中以高亮 + 左侧竖条突出显示；左键点击当前会话项会退出该会话
+  （不删除文件），对话区域顶部栏最右侧的关闭按钮同样用于退出当前会话；删除当前会话后也回到空状态。
   - 会话切换统一使用 RPC `switch_session`（Pi 会按目标会话文件切换运行时 cwd，不再跨目录重启进程）；Pi 未运行时才用 `--session` 重启恢复。切换失败会回滚聊天区与会话高亮，保持 UI 与 Pi 实际状态一致。
   - 打开会话时从会话 JSONL 文件尾部**只读**解析最近 30 条可显示消息，向上滚动到顶部附近再每次加载更早 30 条；按 `id/parentId` 回溯当前分支，避免显示已放弃分支。不再在切换时调用全量 `get_messages`。
   - 会话行默认只显示文本，操作通过**右键菜单**完成：打开所在目录（会话工作目录）、重命名会话、删除会话。右键菜单只在打开时临时创建，避免每行常驻多个按钮。
@@ -43,6 +49,9 @@
 - 多行输入（`GtkTextView`）：`Enter` 发送、`Shift+Enter` 换行、`Ctrl+Up/Down` 输入历史、
   `Tab` slash 命令补全。
 - 输入框上方工具栏：
+  - **工作目录**：左侧显示当前会话工作目录（家目录缩写为 `~`，tooltip 显示完整路径）；
+    点击弹出菜单，提供「切换工作目录…」（基于当前会话用 Pi `--fork` 在目标目录派生新会话，
+    保留历史、旧会话不删）、「打开所在目录」、「复制路径」；AI 运行中或切换会话期间禁用。
   - **上传图片**：选择图片附件（最多 4 张，单张 ≤ 5 MiB，PNG/JPEG/WebP/GIF），也支持
     拖拽图片到输入区；缩略图 chip 可单独移除。
   - **上传文件**：图片自动作为附件，其他文件插入 `@路径` 引用。
@@ -86,7 +95,7 @@
   `packaging/paipai-ai-assistant.png`（512×512 RGBA 圆角透明 PNG），同时嵌入资源并在
   安装后放入 hicolor 图标主题。
 - 字体缩放：`Ctrl+滚轮` / 鼠标中键滚轮调整对话字号并持久化。
-- 快捷键：`Ctrl+N` 新建会话、`Ctrl+L` 聚焦输入、`Esc` 停止、`Tab` 补全命令；
+- 快捷键：`Ctrl+N` 在选定目录新建会话、`Ctrl+L` 聚焦输入、`Esc` 停止、`Tab` 补全命令；
   对话区支持 WASD 滚动、中键拖拽平移。
 - 单实例运行；调试时可用 `ADA_ALLOW_MULTI=1` 启动多个实例。
 
@@ -146,7 +155,7 @@ ctest --test-dir build-asan --output-on-failure
 ./build/paipai-ai-assistant
 ```
 
-程序默认启动 `pi --mode rpc`。查找顺序：配置文件 `pi_command` → `PATH` → 环境变量
+打开会话或新建会话时启动 `pi --mode rpc`。查找顺序：配置文件 `pi_command` → `PATH` → 环境变量
 `PI_BIN` → 常见安装位置（`~/.app/node/bin/pi`、`~/.local/bin/pi`、`~/.npm-global/bin/pi`、
 `/usr/local/bin/pi` 等）。找到 pi 后会把其所在目录前置到子进程 `PATH`，保证
 `#!/usr/bin/env node` 形式的 pi 启动脚本也能找到 node。
@@ -177,6 +186,9 @@ packaging/build-packages.sh
   包含 RPM lead、签名 header（MD5/SHA1/SHA256）、主 header 与 gzip cpio 负载。
 - 可通过环境变量覆盖：`VERSION` 来自仓库根目录 `VERSION` 文件，`RELEASE=1`、
   `BUILD_DIR=build-release`、`DIST_DIR=dist`。
+- 发布：推送形如 `v1.0.0` 的版本标签（`git tag v1.0.0 && git push origin v1.0.0`）
+  会触发 `.github/workflows/release.yml`，自动编译、测试、打包 tgz/deb/rpm，
+  并把产物与 `SHA256SUMS` 上传到该标签对应的 GitHub Release。
 - 安装后提供 `/usr/bin/paipai-ai-assistant`、desktop 文件与
   `/usr/share/icons/hicolor/512x512/apps/paipai-ai-assistant.png`。
   - Debian/Ubuntu：`sudo apt install ./dist/paipai-ai-assistant_*_amd64.deb`
@@ -225,7 +237,7 @@ assets/
 packaging/            desktop 文件、应用图标、deb/rpm/tgz 打包脚本
 tests/                C 单测/集成测试 + fake_pi.py
 third_party/cJSON/    内置 cJSON 1.7.19 源码与 LICENSE
-docs/                 路线图、协议备忘、会话/性能说明
+docs/                 路线图、协议备忘、会话/性能说明、内存安全审计总结
 ```
 
 ## 待办事项

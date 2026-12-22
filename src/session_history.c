@@ -289,7 +289,7 @@ static void process_entry_line(AdaHistoryCursor *cur, cJSON *root,
      * the caller reverses the whole collection back to chronological order. */
     for (guint i = line_items->len; i > 0; i--)
         g_ptr_array_add(rev_items, g_ptr_array_index(line_items, i - 1));
-    g_ptr_array_free(line_items, FALSE);
+    g_ptr_array_free(line_items, TRUE);
 
     const char *parent = cj_string(root, "parentId");
     g_free(cur->expected_id);
@@ -362,7 +362,7 @@ GPtrArray *ada_history_cursor_load(AdaHistoryCursor *cur, guint max_items)
     GPtrArray *result = g_ptr_array_new_with_free_func(history_item_free);
     for (guint i = rev->len; i > 0; i--)
         g_ptr_array_add(result, g_ptr_array_index(rev, i - 1));
-    g_ptr_array_free(rev, FALSE);
+    g_ptr_array_free(rev, TRUE);
     return result;
 }
 

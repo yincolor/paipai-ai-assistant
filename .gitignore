@@ -1,0 +1,10 @@
+build/
+build-asan/
+build-tsan/
+.venv/
+*.log
+build-release/
+dist/
+tmp/
+__pycache__/
+*.pyc

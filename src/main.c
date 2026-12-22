@@ -56,8 +56,14 @@ typedef struct App {
     GtkTextView *input_view;
     GtkButton *send_button;
     GtkButton *stop_button;
+    GtkWidget *cwd_button;
+    GtkWidget *cwd_button_label;
     GtkButton *attach_button;
     GtkScrolledWindow *chat_scroll;
+    GtkWidget *main_toolbar;
+    GtkWidget *conversation_box;
+    GtkWidget *empty_placeholder;
+    gboolean session_active;
 
     /* Session sidebar */
     GtkListBox *session_list;
@@ -99,6 +105,10 @@ typedef struct App {
     struct ClipboardWatch *clip_watch;
     GtkWidget *paste_popover;
     GtkWidget *paste_button;
+
+    /* Async operations / transient windows owned by the main window */
+    GSList *async_ctxs;
+    GPtrArray *child_windows;
 
     /* Plugin manager */
     GtkWindow *plugin_window;
@@ -148,7 +158,88 @@ typedef struct App {
 struct ClipboardWatch {
     App *app;
     GCancellable *cancel;
+    guint pending_reads;
+    gboolean destroyed;
+    GdkClipboard *clipboard;
+    gulong changed_handler_id;
 };
+
+static void clip_watch_maybe_free(struct ClipboardWatch *w)
+{
+    if (!w || !w->destroyed || w->pending_reads > 0)
+        return;
+    if (w->cancel) {
+        g_object_unref(w->cancel);
+        w->cancel = NULL;
+    }
+    if (w->clipboard) {
+        g_object_unref(w->clipboard);
+        w->clipboard = NULL;
+    }
+    g_free(w);
+}
+
+/* Token used by async callbacks that outlive the main window. The context is
+ * registered in app->async_ctxs; on_window_destroy nulls ctx->app so a late
+ * callback can never dereference the freed App. */
+typedef struct {
+    App *app;
+    GSList *link;
+} AsyncCtx;
+
+static void async_ctx_init(App *app, AsyncCtx *ctx)
+{
+    ctx->app = app;
+    ctx->link = NULL;
+    if (app) {
+        app->async_ctxs = g_slist_prepend(app->async_ctxs, ctx);
+        ctx->link = app->async_ctxs;
+    }
+}
+
+static AsyncCtx *async_ctx_new(App *app)
+{
+    AsyncCtx *ctx = g_new0(AsyncCtx, 1);
+    async_ctx_init(app, ctx);
+    return ctx;
+}
+
+/* Detach from the App list and return the App pointer (NULL if the main
+ * window was destroyed in the meantime). Does not free ctx. */
+static App *async_ctx_detach(AsyncCtx *ctx)
+{
+    if (!ctx)
+        return NULL;
+    App *app = ctx->app;
+    if (app && ctx->link)
+        app->async_ctxs = g_slist_delete_link(app->async_ctxs, ctx->link);
+    ctx->app = NULL;
+    ctx->link = NULL;
+    return app;
+}
+
+static void on_child_window_destroy(GtkWidget *widget, gpointer user_data)
+{
+    App *app = user_data;
+    if (!app || !app->child_windows)
+        return;
+    for (guint i = 0; i < app->child_windows->len; i++) {
+        if (g_ptr_array_index(app->child_windows, i) == widget) {
+            g_ptr_array_remove_index(app->child_windows, i);
+            break;
+        }
+    }
+}
+
+static void track_child_window(App *app, GtkWindow *win)
+{
+    if (!app || !win)
+        return;
+    if (!app->child_windows)
+        app->child_windows = g_ptr_array_new();
+    g_ptr_array_add(app->child_windows, win);
+    g_signal_connect(win, "destroy", G_CALLBACK(on_child_window_destroy), app);
+}
 
 static ReqCtx *req_ctx_new(App *app, const char *path, guint generation)
 {
@@ -214,7 +305,13 @@ static void on_session_row_right_pressed(GtkGestureClick *gesture, int n_press,
                                          double x, double y, gpointer user_data);
 static void fork_choose_dir(App *app, const char *old_path, gboolean delete_old);
 static void fork_session_to_dir(App *app, const char *old_path,
-                                const char *target_cwd, gboolean delete_old);
+                                const char *target_cwd, gboolean delete_old,
+                                const char *action_label);
+static void update_cwd_button(App *app);
+static void set_session_active(App *app, gboolean active);
+static void exit_current_session(App *app);
+static void on_new_dir_chosen(GObject *source, GAsyncResult *res,
+                              gpointer user_data);
 static void rollback_switch_view(App *app, guint generation);
 static void clear_attachments(App *app);
 static void chat_clear(App *app);
@@ -889,7 +986,11 @@ static void on_session_row_activated(GtkListBox *box, GtkListBoxRow *row,
     (void)box;
     App *app = user_data;
     AdaSessionInfo *info = g_object_get_data(G_OBJECT(row), "ada-session");
-    if (info)
+    if (!info)
+        return;
+    if (app->session_active && row_is_current(app, info))
+        exit_current_session(app);
+    else
         switch_to_session(app, info);
 }
 
@@ -1205,6 +1306,7 @@ static void present_rename_session_dialog(App *app, const AdaSessionInfo *info)
     gtk_window_set_modal(GTK_WINDOW(win), TRUE);
     gtk_window_set_title(GTK_WINDOW(win), tr("重命名会话"));
     gtk_window_set_default_size(GTK_WINDOW(win), 420, -1);
+    track_child_window(app, GTK_WINDOW(win));
     RenameDialogCtx *ctx = g_new0(RenameDialogCtx, 1);
     ctx->app = app;
     ctx->path = g_strdup(info->path);
@@ -1267,9 +1369,9 @@ static void on_delete_dialog_ok(GtkButton *button, gpointer user_data)
     if (!ada_session_delete(info)) {
         show_error_line(app, tr("删除会话"), tr("删除会话文件失败"));
         if (is_current) {
-            free_pi_argv(app->pi_argv);
-            app->pi_argv = build_pi_argv(app, NULL);
-            start_pi_client(app);
+            char *cwd = app->current_cwd ? g_strdup(app->current_cwd) : NULL;
+            restart_pi_process(app, path, cwd);
+            g_free(cwd);
         }
         g_free(path);
         sessions_reload(app);
@@ -1280,10 +1382,9 @@ static void on_delete_dialog_ok(GtkButton *button, gpointer user_data)
         g_clear_pointer(&app->view_session_path, g_free);
         chat_clear(app);
         g_string_truncate(app->session_file, 0);
-        show_notice(app, tr("已删除当前会话，开始新会话"), FALSE);
-        free_pi_argv(app->pi_argv);
-        app->pi_argv = build_pi_argv(app, NULL);
-        start_pi_client(app);
+        clear_attachments(app);
+        update_session_current_row(app);
+        set_session_active(app, FALSE);
     }
     sessions_reload(app);
     schedule_refresh(app);
@@ -1311,6 +1412,7 @@ static void present_delete_session_dialog(App *app, const AdaSessionInfo *info)
     gtk_window_set_modal(GTK_WINDOW(win), TRUE);
     gtk_window_set_title(GTK_WINDOW(win), tr("删除会话"));
     gtk_window_set_default_size(GTK_WINDOW(win), 420, -1);
+    track_child_window(app, GTK_WINDOW(win));
     DeleteDialogCtx *ctx = g_new0(DeleteDialogCtx, 1);
     ctx->app = app;
     ctx->path = g_strdup(info->path);
@@ -1548,6 +1650,7 @@ static void show_missing_cwd_dialog(App *app, const AdaSessionInfo *info)
     gtk_window_set_modal(GTK_WINDOW(win), TRUE);
     gtk_window_set_title(GTK_WINDOW(win), tr("原本工作目录缺失"));
     gtk_window_set_default_size(GTK_WINDOW(win), 560, -1);
+    track_child_window(app, GTK_WINDOW(win));
 
     MissingCwdCtx *ctx = g_new0(MissingCwdCtx, 1);
     ctx->app = app;
@@ -1690,26 +1793,30 @@ static void attachment_add_file(App *app, const char *path)
 static void on_attach_files_chosen(GObject *source, GAsyncResult *res,
                                    gpointer user_data)
 {
-    App *app = user_data;
+    AsyncCtx *actx = user_data;
+    App *app = async_ctx_detach(actx);
+    g_free(actx);
     GError *err = NULL;
     GListModel *files = gtk_file_dialog_open_multiple_finish(
         GTK_FILE_DIALOG(source), res, &err);
     if (!files) {
-        if (!dialog_was_cancelled(err))
+        if (app && !dialog_was_cancelled(err))
             show_error_line(app, tr("附件"), err ? err->message : tr("无法打开文件选择器"));
         g_clear_error(&err);
         return;
     }
-    guint n = g_list_model_get_n_items(files);
-    for (guint i = 0; i < n; i++) {
-        GFile *f = g_list_model_get_item(files, i);
-        if (!f)
-            continue;
-        char *path = g_file_get_path(f);
-        if (path)
-            attachment_add_file(app, path);
-        g_free(path);
-        g_object_unref(f);
+    if (app) {
+        guint n = g_list_model_get_n_items(files);
+        for (guint i = 0; i < n; i++) {
+            GFile *f = g_list_model_get_item(files, i);
+            if (!f)
+                continue;
+            char *path = g_file_get_path(f);
+            if (path)
+                attachment_add_file(app, path);
+            g_free(path);
+            g_object_unref(f);
+        }
     }
     g_object_unref(files);
 }
@@ -1721,7 +1828,8 @@ static void on_attach_clicked(GtkButton *button, gpointer user_data)
     GtkFileDialog *dlg = gtk_file_dialog_new();
     gtk_file_dialog_set_title(dlg, tr("选择图片附件"));
     gtk_file_dialog_open_multiple(dlg, app->window, NULL,
-                                  on_attach_files_chosen, app);
+                                  on_attach_files_chosen,
+                                  async_ctx_new(app));
     g_object_unref(dlg);
 }
 
@@ -1909,8 +2017,18 @@ static void on_client_exit(gboolean normal, int exit_code, int signal_num,
         g_printerr("ADA_DEBUG: pi exited normal=%d code=%d signal=%d stderr=%s\n",
                    normal, exit_code, signal_num,
                    pi_client_stderr_log(app->client) ? pi_client_stderr_log(app->client) : "");
+    if (!normal || exit_code != 0) {
+        const char *se = app->client ? pi_client_stderr_log(app->client) : NULL;
+        if (se && *se) {
+            append_transcript(app, tr("[PI 错误输出]\n"));
+            append_transcript(app, se);
+            if (se[strlen(se) - 1] != '\n')
+                append_transcript(app, "\n");
+        }
+    }
     g_free(line);
-    if (pi_session_state_session_file(app->state) && app->session_file)
+    if (app->state && app->session_file &&
+        pi_session_state_session_file(app->state))
         g_string_assign(app->session_file, pi_session_state_session_file(app->state));
     if (app->ext_ui)
         extension_ui_cancel_all(app->ext_ui);
@@ -2098,8 +2216,11 @@ static gboolean refresh_cb(gpointer user_data)
     }
 
     if (a->stop_button)
-        gtk_widget_set_sensitive(GTK_WIDGET(a->stop_button),
-                                 a->client && pi_client_is_running(a->client));
+        gtk_widget_set_sensitive(
+            GTK_WIDGET(a->stop_button),
+            a->client && pi_client_is_running(a->client) && a->state &&
+                pi_session_state_status(a->state) == PI_AGENT_RUNNING);
+    update_cwd_button(a);
     if (a->restart_button)
         gtk_widget_set_sensitive(GTK_WIDGET(a->restart_button),
                                  !a->exiting &&
@@ -2117,7 +2238,7 @@ static gboolean refresh_cb(gpointer user_data)
 
 static void schedule_refresh(App *app)
 {
-    if (!app || app->refresh_id)
+    if (!app || app->exiting || app->refresh_id)
         return;
     /* Coalesce streaming deltas; an idle callback can still fire once per
      * pipe chunk, which re-lays out a very long label too often. */
@@ -2646,33 +2767,6 @@ static void request_commands(App *app)
                       on_commands_resp, app, NULL);
 }
 
-static void on_new_session_resp(gboolean success, const char *command,
-                                const char *error, JsonNode *data,
-                                gpointer user_data)
-{
-    App *app = user_data;
-    (void)command;
-    (void)data;
-    if (!success) {
-        show_error_line(app, "new_session", error);
-        return;
-    }
-    app->session_generation++;
-    g_clear_pointer(&app->view_session_path, g_free);
-    chat_clear(app);
-    app->assistant_live = FALSE;
-    g_string_truncate(app->stats_text, 0);
-    if (app->stats_label)
-        gtk_label_set_text(app->stats_label, "");
-    clear_attachments(app);
-    show_notice(app, tr("已新建会话"), FALSE);
-    pi_client_request(app->client, "get_state", NULL, 10000, on_state_resp, app, NULL);
-    request_session_stats(app);
-    request_commands(app);
-    sessions_reload(app);
-    schedule_refresh(app);
-}
-
 static void on_switch_session_resp(gboolean success, const char *command,
                                    const char *error, JsonNode *data,
                                    gpointer user_data)
@@ -2714,10 +2808,23 @@ static void on_new_session_clicked(GtkButton *button, gpointer user_data)
 {
     (void)button;
     App *app = user_data;
-    if (!app->client || !pi_client_is_running(app->client))
+    if (!app || app->exiting)
         return;
-    pi_client_request(app->client, "new_session", NULL, 30000,
-                      on_new_session_resp, app, NULL);
+    if (app->state && pi_session_state_status(app->state) == PI_AGENT_RUNNING) {
+        show_error_line(app, tr("新建会话"), tr("当前会话正在运行，请先停止"));
+        return;
+    }
+    GtkFileDialog *dlg = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dlg, tr("选择新会话的工作目录"));
+    if (app->current_cwd && *app->current_cwd &&
+        g_file_test(app->current_cwd, G_FILE_TEST_IS_DIR)) {
+        GFile *initial = g_file_new_for_path(app->current_cwd);
+        gtk_file_dialog_set_initial_folder(dlg, initial);
+        g_object_unref(initial);
+    }
+    gtk_file_dialog_select_folder(dlg, app->window, NULL,
+                                  on_new_dir_chosen, async_ctx_new(app));
+    g_object_unref(dlg);
 }
 
 static void on_prompt_resp(gboolean success, const char *command, const char *error,
@@ -2809,7 +2916,9 @@ static void apply_font_size(App *app)
         ".ada-thinking-expander { margin-top: 1px; }\n"
         ".ada-thinking-text { font-style: italic; opacity: 0.80; }\n"
         ".ada-session-row { border-radius: 6px; }\n"
-        ".current-session { background-color: alpha(@theme_selected_bg_color, 0.35); }\n"
+        ".current-session { background-color: alpha(@theme_selected_bg_color, 0.45); "
+        "border-left: 3px solid @theme_selected_bg_color; }\n"
+        ".current-session label { font-weight: 600; }\n"
         ".ada-session-title { font-weight: 600; }\n"
         ".ada-session-meta { font-size: 0.82em; }\n"
         ".ada-attachment-chip { padding: 4px 6px; border-radius: 8px; "
@@ -2970,6 +3079,9 @@ static void on_stop_clicked(GtkButton *button, gpointer user_data)
     (void)button;
     App *app = user_data;
     if (!app->client || !pi_client_is_running(app->client))
+        return;
+    if (!app->state ||
+        pi_session_state_status(app->state) != PI_AGENT_RUNNING)
         return;
     pi_client_abort(app->client, 30000, on_abort_resp, app, NULL);
 }
@@ -3435,6 +3547,51 @@ static void stop_pi_client(App *app)
     }
 }
 
+static void exit_current_session(App *app)
+{
+    if (!app || app->exiting)
+        return;
+    if (app->state && pi_session_state_status(app->state) == PI_AGENT_RUNNING) {
+        show_error_line(app, tr("退出会话"), tr("当前会话正在运行，请先停止"));
+        return;
+    }
+    stop_pi_client(app);
+    app->session_generation++;
+    app->assistant_live = FALSE;
+    app->switch_syncing = FALSE;
+    app->process_exited = FALSE;
+    g_clear_pointer(&app->view_session_path, g_free);
+    g_clear_pointer(&app->switch_prev_path, g_free);
+    g_clear_pointer(&app->switch_prev_cwd, g_free);
+    g_clear_pointer(&app->pending_fork_delete_path, g_free);
+    g_string_truncate(app->session_file, 0);
+    chat_clear(app);
+    clear_attachments(app);
+    if (app->stats_text)
+        g_string_truncate(app->stats_text, 0);
+    if (app->stats_label)
+        gtk_label_set_text(app->stats_label, "");
+    if (app->status_label)
+        gtk_label_set_text(app->status_label, "");
+    g_clear_pointer(&app->ext_status_text, g_free);
+    if (app->notice_timeout_id) {
+        g_source_remove(app->notice_timeout_id);
+        app->notice_timeout_id = 0;
+    }
+    if (app->notice_label) {
+        gtk_label_set_text(app->notice_label, "");
+        gtk_widget_set_visible(GTK_WIDGET(app->notice_label), FALSE);
+    }
+    update_session_current_row(app);
+    set_session_active(app, FALSE);
+}
+
+static void on_close_session_clicked(GtkButton *button, gpointer user_data)
+{
+    (void)button;
+    exit_current_session(user_data);
+}
+
 static void restart_pi_process(App *app, const char *session_file,
                                const char *cwd)
 {
@@ -3491,6 +3648,7 @@ static void rollback_switch_view(App *app, guint generation)
         chat_clear(app);
     }
     update_session_current_row(app);
+    set_session_active(app, app->view_session_path && *app->view_session_path);
     if (app->notice_timeout_id) {
         g_source_remove(app->notice_timeout_id);
         app->notice_timeout_id = 0;
@@ -3503,7 +3661,7 @@ static void rollback_switch_view(App *app, guint generation)
 }
 
 typedef struct {
-    App *app;
+    AsyncCtx async;
     char *old_path;
     gboolean delete_old;
 } ForkChooseCtx;
@@ -3519,12 +3677,12 @@ static void on_fork_dir_chosen(GObject *source, GAsyncResult *res,
                                gpointer user_data)
 {
     ForkChooseCtx *ctx = user_data;
-    App *app = ctx->app;
+    App *app = async_ctx_detach(&ctx->async);
     GError *err = NULL;
     GFile *folder = gtk_file_dialog_select_folder_finish(
         GTK_FILE_DIALOG(source), res, &err);
     if (!folder) {
-        if (!dialog_was_cancelled(err))
+        if (app && !dialog_was_cancelled(err))
             show_error_line(app, tr("在其它目录继续"),
                             err ? err->message : tr("无法打开目录选择器"));
         g_clear_error(&err);
@@ -3533,8 +3691,9 @@ static void on_fork_dir_chosen(GObject *source, GAsyncResult *res,
     }
     char *path = g_file_get_path(folder);
     g_object_unref(folder);
-    if (path && *path)
-        fork_session_to_dir(app, ctx->old_path, path, ctx->delete_old);
+    if (app && path && *path)
+        fork_session_to_dir(app, ctx->old_path, path, ctx->delete_old,
+                            tr("在其它目录继续"));
     g_free(path);
     fork_choose_ctx_free(ctx);
 }
@@ -3549,7 +3708,7 @@ static void fork_choose_dir(App *app, const char *old_path, gboolean delete_old)
         return;
     }
     ForkChooseCtx *ctx = g_new0(ForkChooseCtx, 1);
-    ctx->app = app;
+    async_ctx_init(app, &ctx->async);
     ctx->old_path = g_strdup(old_path);
     ctx->delete_old = delete_old;
     GtkFileDialog *dlg = gtk_file_dialog_new();
@@ -3559,21 +3718,38 @@ static void fork_choose_dir(App *app, const char *old_path, gboolean delete_old)
     g_object_unref(dlg);
 }
 
-static void fork_session_to_dir(App *app, const char *old_path,
-                                const char *target_cwd, gboolean delete_old)
+static gboolean session_file_is_forkable(const char *path)
 {
+    if (!path || !*path)
+        return FALSE;
+    GStatBuf st;
+    return g_stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
+}
+
+static void fork_session_to_dir(App *app, const char *old_path,
+                                const char *target_cwd, gboolean delete_old,
+                                const char *action_label)
+{
+    const char *label = (action_label && *action_label)
+        ? action_label : tr("在其它目录继续");
     if (!app || app->exiting || !old_path || !*old_path ||
         !target_cwd || !*target_cwd)
         return;
     if (!g_file_test(target_cwd, G_FILE_TEST_IS_DIR)) {
-        show_error_line(app, tr("在其它目录继续"), tr("所选工作目录不存在"));
+        show_error_line(app, label, tr("所选工作目录不存在"));
+        return;
+    }
+    if (!session_file_is_forkable(old_path)) {
+        show_error_line(app, label, tr("会话文件不存在或为空"));
         return;
     }
     if (app->state && pi_session_state_status(app->state) == PI_AGENT_RUNNING) {
-        show_error_line(app, tr("在其它目录继续"),
-                        tr("当前会话正在运行，请先停止"));
+        show_error_line(app, label, tr("当前会话正在运行，请先停止"));
         return;
     }
+    /* old_path may point into app->state (freed by stop_pi_client), so keep
+     * an owned copy for all use after the process is stopped. */
+    char *fork_source = g_strdup(old_path);
     g_free(app->switch_prev_path);
     app->switch_prev_path = app->view_session_path
         ? g_strdup(app->view_session_path) : NULL;
@@ -3581,17 +3757,18 @@ static void fork_session_to_dir(App *app, const char *old_path,
     app->switch_prev_cwd = app->current_cwd
         ? g_strdup(app->current_cwd) : NULL;
     g_free(app->pending_fork_delete_path);
-    app->pending_fork_delete_path = delete_old ? g_strdup(old_path) : NULL;
+    app->pending_fork_delete_path = delete_old ? g_strdup(fork_source) : NULL;
 
     app->session_generation++;
     guint generation = app->session_generation;
     g_free(app->view_session_path);
-    app->view_session_path = g_strdup(old_path);
+    app->view_session_path = g_strdup(fork_source);
     app->assistant_live = FALSE;
     app->switch_syncing = TRUE;
     clear_attachments(app);
     update_session_current_row(app);
-    history_show_tail(app, old_path, generation);
+    set_session_active(app, TRUE);
+    history_show_tail(app, fork_source, generation);
     show_notice(app, tr("正在目标目录创建派生会话…"), FALSE);
 
     if (app->state && pi_session_state_session_file(app->state)) {
@@ -3603,16 +3780,254 @@ static void fork_session_to_dir(App *app, const char *old_path,
     g_free(app->current_cwd);
     app->current_cwd = g_strdup(target_cwd);
     free_pi_argv(app->pi_argv);
-    app->pi_argv = build_pi_fork_argv(app, old_path);
+    app->pi_argv = build_pi_fork_argv(app, fork_source);
+    g_free(fork_source);
     app->assistant_live = FALSE;
     if (app->restart_button)
         gtk_widget_set_sensitive(GTK_WIDGET(app->restart_button), FALSE);
     if (!start_pi_client(app)) {
         g_clear_pointer(&app->pending_fork_delete_path, g_free);
         rollback_switch_view(app, generation);
-        show_error_line(app, tr("在其它目录继续"), tr("启动 PI 进程失败"));
+        show_error_line(app, label, tr("启动 PI 进程失败"));
     }
     schedule_refresh(app);
+}
+
+/* ---- Empty state (no active conversation) ---- */
+
+static void update_conversation_visibility(App *app)
+{
+    if (!app)
+        return;
+    gboolean active = app->session_active;
+    if (app->main_toolbar)
+        gtk_widget_set_visible(app->main_toolbar, active);
+    if (app->conversation_box)
+        gtk_widget_set_visible(app->conversation_box, active);
+    if (app->empty_placeholder)
+        gtk_widget_set_visible(app->empty_placeholder, !active);
+}
+
+static void set_session_active(App *app, gboolean active)
+{
+    if (!app)
+        return;
+    app->session_active = active;
+    update_conversation_visibility(app);
+    schedule_refresh(app);
+}
+
+/* ---- Working directory display & switching ---- */
+
+static void update_cwd_button(App *app)
+{
+    if (!app || !app->cwd_button || !app->cwd_button_label)
+        return;
+    const char *cwd = app->current_cwd;
+    gboolean has_cwd = cwd && *cwd;
+    char *display = NULL;
+    if (has_cwd) {
+        const char *home = g_get_home_dir();
+        if (home && *home) {
+            gsize n = strlen(home);
+            if (strncmp(cwd, home, n) == 0 &&
+                (cwd[n] == '\0' || cwd[n] == '/')) {
+                display = cwd[n] == '\0'
+                    ? g_strdup("~")
+                    : g_strdup_printf("~%s", cwd + n);
+            }
+        }
+    }
+    if (!display)
+        display = g_strdup(has_cwd ? cwd : tr("（未知）"));
+    set_label_text_if_changed(app->cwd_button_label, display);
+    g_free(display);
+    if (has_cwd) {
+        char *tip = g_strdup_printf(tr("当前工作目录：%s（点击切换）"), cwd);
+        gtk_widget_set_tooltip_text(app->cwd_button, tip);
+        g_free(tip);
+    } else {
+        gtk_widget_set_tooltip_text(app->cwd_button, tr("切换工作目录"));
+    }
+    gboolean running = app->state &&
+        pi_session_state_status(app->state) == PI_AGENT_RUNNING;
+    gtk_widget_set_sensitive(app->cwd_button,
+                             !app->exiting && !running && !app->switch_syncing);
+}
+
+static void cwd_apply_target(App *app, const char *target_cwd)
+{
+    if (!app || app->exiting || !target_cwd || !*target_cwd)
+        return;
+    if (app->state && pi_session_state_status(app->state) == PI_AGENT_RUNNING) {
+        show_error_line(app, tr("切换工作目录"),
+                        tr("当前会话正在运行，请先停止"));
+        return;
+    }
+    if (!g_file_test(target_cwd, G_FILE_TEST_IS_DIR)) {
+        show_error_line(app, tr("切换工作目录"), tr("所选工作目录不存在"));
+        return;
+    }
+    if (g_strcmp0(app->current_cwd, target_cwd) == 0) {
+        show_notice(app, tr("当前已在该工作目录"), FALSE);
+        return;
+    }
+    const char *sf = app->state
+        ? pi_session_state_session_file(app->state) : NULL;
+    if (!sf || !*sf)
+        sf = app->view_session_path;
+    if (!session_file_is_forkable(sf)) {
+        /* Fresh/draft session whose JSONL has not been written yet (pi
+         * reports a planned sessionFile path): just restart PI in the new
+         * directory; there is no persisted history to fork. */
+        g_string_truncate(app->session_file, 0);
+        g_clear_pointer(&app->view_session_path, g_free);
+        restart_pi_process(app, NULL, target_cwd);
+        g_string_truncate(app->session_file, 0);
+        return;
+    }
+    fork_session_to_dir(app, sf, target_cwd, FALSE, tr("切换工作目录"));
+}
+
+static void on_cwd_folder_chosen(GObject *source, GAsyncResult *res,
+                                 gpointer user_data)
+{
+    AsyncCtx *actx = user_data;
+    App *app = async_ctx_detach(actx);
+    g_free(actx);
+    GError *err = NULL;
+    GFile *folder = gtk_file_dialog_select_folder_finish(
+        GTK_FILE_DIALOG(source), res, &err);
+    if (!folder) {
+        if (app && !dialog_was_cancelled(err))
+            show_error_line(app, tr("切换工作目录"),
+                            err ? err->message : tr("无法打开目录选择器"));
+        g_clear_error(&err);
+        return;
+    }
+    char *path = g_file_get_path(folder);
+    g_object_unref(folder);
+    if (app && path && *path)
+        cwd_apply_target(app, path);
+    g_free(path);
+}
+
+static void cwd_choose_folder(App *app)
+{
+    if (!app || app->exiting)
+        return;
+    if (app->state && pi_session_state_status(app->state) == PI_AGENT_RUNNING) {
+        show_error_line(app, tr("切换工作目录"),
+                        tr("当前会话正在运行，请先停止"));
+        return;
+    }
+    GtkFileDialog *dlg = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dlg, tr("选择新的工作目录"));
+    if (app->current_cwd && *app->current_cwd &&
+        g_file_test(app->current_cwd, G_FILE_TEST_IS_DIR)) {
+        GFile *initial = g_file_new_for_path(app->current_cwd);
+        gtk_file_dialog_set_initial_folder(dlg, initial);
+        g_object_unref(initial);
+    }
+    gtk_file_dialog_select_folder(dlg, app->window, NULL,
+                                  on_cwd_folder_chosen, async_ctx_new(app));
+    g_object_unref(dlg);
+}
+
+static void cwd_popover_closed(GtkPopover *popover, gpointer user_data)
+{
+    (void)user_data;
+    GtkWidget *w = GTK_WIDGET(popover);
+    if (gtk_widget_get_parent(w))
+        gtk_widget_unparent(w);
+}
+
+static void on_cwd_menu_switch(GtkButton *button, gpointer user_data)
+{
+    (void)button;
+    GtkWidget *pop = GTK_WIDGET(user_data);
+    App *app = g_object_get_data(G_OBJECT(pop), "ada-app");
+    gtk_popover_popdown(GTK_POPOVER(pop));
+    if (app)
+        cwd_choose_folder(app);
+}
+
+static void on_cwd_menu_open_dir(GtkButton *button, gpointer user_data)
+{
+    (void)button;
+    GtkWidget *pop = GTK_WIDGET(user_data);
+    App *app = g_object_get_data(G_OBJECT(pop), "ada-app");
+    char *cwd = app && app->current_cwd ? g_strdup(app->current_cwd) : NULL;
+    gtk_popover_popdown(GTK_POPOVER(pop));
+    if (app && cwd && *cwd)
+        launch_directory_in_file_manager(app, cwd, tr("打开所在目录"));
+    g_free(cwd);
+}
+
+static void on_cwd_menu_copy_path(GtkButton *button, gpointer user_data)
+{
+    (void)button;
+    GtkWidget *pop = GTK_WIDGET(user_data);
+    App *app = g_object_get_data(G_OBJECT(pop), "ada-app");
+    char *cwd = app && app->current_cwd ? g_strdup(app->current_cwd) : NULL;
+    gtk_popover_popdown(GTK_POPOVER(pop));
+    if (app && cwd && *cwd) {
+        GdkClipboard *cb = gtk_widget_get_clipboard(GTK_WIDGET(app->window));
+        gdk_clipboard_set_text(cb, cwd);
+        show_notice(app, tr("已复制工作目录"), FALSE);
+    }
+    g_free(cwd);
+}
+
+static void on_cwd_button_clicked(GtkButton *button, gpointer user_data)
+{
+    App *app = user_data;
+    if (!app || app->exiting || app->switch_syncing)
+        return;
+    if (app->state && pi_session_state_status(app->state) == PI_AGENT_RUNNING) {
+        show_error_line(app, tr("切换工作目录"),
+                        tr("当前会话正在运行，请先停止"));
+        return;
+    }
+    GtkWidget *pop = gtk_popover_new();
+    gtk_popover_set_has_arrow(GTK_POPOVER(pop), TRUE);
+    g_object_set_data(G_OBJECT(pop), "ada-app", app);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_set_margin_top(box, 6);
+    gtk_widget_set_margin_bottom(box, 6);
+    gtk_widget_set_margin_start(box, 6);
+    gtk_widget_set_margin_end(box, 6);
+    const char *cwd = (app->current_cwd && *app->current_cwd)
+        ? app->current_cwd : tr("（未知）");
+    GtkWidget *path_lbl = gtk_label_new(cwd);
+    gtk_label_set_xalign(GTK_LABEL(path_lbl), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(path_lbl), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_label_set_max_width_chars(GTK_LABEL(path_lbl), 40);
+    gtk_widget_add_css_class(path_lbl, "dim-label");
+    gtk_widget_add_css_class(path_lbl, "ada-session-meta");
+    gtk_widget_set_margin_bottom(path_lbl, 4);
+    gtk_box_append(GTK_BOX(box), path_lbl);
+    GtkWidget *switch_btn = gtk_button_new_with_label(tr("切换工作目录…"));
+    gtk_button_set_has_frame(GTK_BUTTON(switch_btn), FALSE);
+    GtkWidget *open_btn = gtk_button_new_with_label(tr("打开所在目录"));
+    gtk_button_set_has_frame(GTK_BUTTON(open_btn), FALSE);
+    GtkWidget *copy_btn = gtk_button_new_with_label(tr("复制路径"));
+    gtk_button_set_has_frame(GTK_BUTTON(copy_btn), FALSE);
+    g_signal_connect(switch_btn, "clicked",
+                     G_CALLBACK(on_cwd_menu_switch), pop);
+    g_signal_connect(open_btn, "clicked",
+                     G_CALLBACK(on_cwd_menu_open_dir), pop);
+    g_signal_connect(copy_btn, "clicked",
+                     G_CALLBACK(on_cwd_menu_copy_path), pop);
+    gtk_box_append(GTK_BOX(box), switch_btn);
+    GtkWidget *sep = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
+    gtk_box_append(GTK_BOX(box), sep);
+    gtk_box_append(GTK_BOX(box), open_btn);
+    gtk_box_append(GTK_BOX(box), copy_btn);
+    gtk_popover_set_child(GTK_POPOVER(pop), box);
+    g_signal_connect(pop, "closed", G_CALLBACK(cwd_popover_closed), NULL);
+    gtk_widget_set_parent(pop, GTK_WIDGET(button));
+    gtk_popover_popup(GTK_POPOVER(pop));
 }
 
 static void switch_to_session(App *app, const AdaSessionInfo *info)
@@ -3647,6 +4062,7 @@ static void switch_to_session(App *app, const AdaSessionInfo *info)
     app->switch_syncing = TRUE;
     clear_attachments(app);
     update_session_current_row(app);
+    set_session_active(app, TRUE);
     gint64 perf_t0 = ada_perf_now_ms();
     history_show_tail(app, info->path, generation);
     ada_perf_log("switch.show_tail_total", perf_t0);
@@ -3718,6 +4134,8 @@ static gboolean start_pi_client(App *app)
               "~/.config/paipai-ai-assistant/config.ini and set pi_command=<absolute path>, "
               "or set the PI_BIN environment variable.\n"));
         g_clear_error(&err);
+        pi_client_free(app->client);
+        app->client = NULL;
         app->state = NULL;
         return FALSE;
     }
@@ -3810,6 +4228,15 @@ static void on_window_destroy(GtkWidget *widget, gpointer user_data)
     }
     g_slist_free(app->scan_jobs);
     app->scan_jobs = NULL;
+    for (GSList *l = app->async_ctxs; l; l = l->next) {
+        AsyncCtx *ctx = l->data;
+        if (ctx) {
+            ctx->app = NULL;
+            ctx->link = NULL;
+        }
+    }
+    g_slist_free(app->async_ctxs);
+    app->async_ctxs = NULL;
     if (app->ext_ui) {
         extension_ui_destroy(app->ext_ui);
         app->ext_ui = NULL;
@@ -3819,11 +4246,29 @@ static void on_window_destroy(GtkWidget *widget, gpointer user_data)
         pi_client_free(app->client);
         app->client = NULL;
     }
+    if (app->child_windows) {
+        while (app->child_windows->len > 0) {
+            guint last = app->child_windows->len - 1;
+            GtkWindow *cw = GTK_WINDOW(g_ptr_array_index(app->child_windows,
+                                                          last));
+            g_ptr_array_remove_index(app->child_windows, last);
+            if (cw)
+                gtk_window_destroy(cw);
+        }
+        g_ptr_array_free(app->child_windows, TRUE);
+        app->child_windows = NULL;
+    }
     if (app->clip_watch) {
-        app->clip_watch->app = NULL;
-        if (app->clip_watch->cancel)
-            g_cancellable_cancel(app->clip_watch->cancel);
+        struct ClipboardWatch *cw = app->clip_watch;
         app->clip_watch = NULL;
+        cw->app = NULL;
+        cw->destroyed = TRUE;
+        if (cw->clipboard && cw->changed_handler_id)
+            g_signal_handler_disconnect(cw->clipboard, cw->changed_handler_id);
+        cw->changed_handler_id = 0;
+        if (cw->cancel)
+            g_cancellable_cancel(cw->cancel);
+        clip_watch_maybe_free(cw);
     }
     if (app->clipboard_history)
         g_ptr_array_free(app->clipboard_history, TRUE);
@@ -3840,6 +4285,10 @@ static void on_window_destroy(GtkWidget *widget, gpointer user_data)
         g_ptr_array_free(app->attach_chips, TRUE);
     if (app->attachments)
         g_ptr_array_free(app->attachments, TRUE);
+    if (app->session_list) {
+        gtk_list_box_remove_all(app->session_list);
+        app->session_list = NULL;
+    }
     if (app->sessions)
         g_ptr_array_free(app->sessions, TRUE);
     g_free(app->view_session_path);
@@ -3894,19 +4343,21 @@ static gboolean window_close_request(GtkWindow *window, gpointer user_data)
 static void on_new_dir_chosen(GObject *source, GAsyncResult *res,
                               gpointer user_data)
 {
-    App *app = user_data;
+    AsyncCtx *actx = user_data;
+    App *app = async_ctx_detach(actx);
+    g_free(actx);
     GError *err = NULL;
     GFile *folder = gtk_file_dialog_select_folder_finish(
         GTK_FILE_DIALOG(source), res, &err);
     if (!folder) {
-        if (!dialog_was_cancelled(err))
+        if (app && !dialog_was_cancelled(err))
             show_error_line(app, tr("新建会话"), err ? err->message : tr("无法打开目录选择器"));
         g_clear_error(&err);
         return;
     }
     char *path = g_file_get_path(folder);
     g_object_unref(folder);
-    if (path) {
+    if (app && path) {
         if (app->state &&
             pi_session_state_status(app->state) == PI_AGENT_RUNNING) {
             show_error_line(app, tr("新建会话"), tr("当前会话正在运行，请先停止"));
@@ -3914,21 +4365,14 @@ static void on_new_dir_chosen(GObject *source, GAsyncResult *res,
             app->session_generation++;
             g_clear_pointer(&app->view_session_path, g_free);
             chat_clear(app);
+            update_session_current_row(app);
+            g_string_truncate(app->session_file, 0);
+            set_session_active(app, TRUE);
             restart_pi_process(app, NULL, path);
+            g_string_truncate(app->session_file, 0);
         }
-        g_free(path);
     }
-}
-
-static void on_new_session_dir_clicked(GtkButton *button, gpointer user_data)
-{
-    (void)button;
-    App *app = user_data;
-    GtkFileDialog *dlg = gtk_file_dialog_new();
-    gtk_file_dialog_set_title(dlg, tr("选择新会话的工作目录"));
-    gtk_file_dialog_select_folder(dlg, app->window, NULL,
-                                  on_new_dir_chosen, app);
-    g_object_unref(dlg);
+    g_free(path);
 }
 
 
@@ -4229,6 +4673,7 @@ static void open_plugin_confirm(App *app, gboolean install,
     gtk_window_set_modal(GTK_WINDOW(win), TRUE);
     gtk_window_set_title(GTK_WINDOW(win), install ? tr("安装插件") : tr("卸载插件"));
     gtk_window_set_default_size(GTK_WINDOW(win), 460, -1);
+    track_child_window(app, GTK_WINDOW(win));
     PluginConfirmCtx *ctx = g_new0(PluginConfirmCtx, 1);
     ctx->app = app;
     ctx->source = g_strdup(source);
@@ -4332,6 +4777,7 @@ static void open_plugin_dialog(App *app)
     gtk_window_set_transient_for(GTK_WINDOW(win), app->window);
     gtk_window_set_title(GTK_WINDOW(win), tr("插件 / 扩展管理"));
     gtk_window_set_default_size(GTK_WINDOW(win), 680, 560);
+    track_child_window(app, GTK_WINDOW(win));
     g_signal_connect(win, "destroy", G_CALLBACK(on_plugin_window_destroy), app);
     GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_widget_set_margin_top(root, 10);
@@ -4429,40 +4875,44 @@ static void input_append_text(App *app, const char *text)
 static void on_upload_file_chosen(GObject *source, GAsyncResult *res,
                                   gpointer user_data)
 {
-    App *app = user_data;
+    AsyncCtx *actx = user_data;
+    App *app = async_ctx_detach(actx);
+    g_free(actx);
     GError *err = NULL;
     GListModel *files = gtk_file_dialog_open_multiple_finish(
         GTK_FILE_DIALOG(source), res, &err);
     if (!files) {
-        if (!dialog_was_cancelled(err))
+        if (app && !dialog_was_cancelled(err))
             show_error_line(app, tr("上传文件"), err ? err->message : tr("无法打开文件选择器"));
         g_clear_error(&err);
         return;
     }
-    guint n = g_list_model_get_n_items(files);
-    for (guint i = 0; i < n; i++) {
-        GFile *f = g_list_model_get_item(files, i);
-        if (!f)
-            continue;
-        char *path = g_file_get_path(f);
-        if (path) {
-            char *ctype = g_content_type_guess(path, NULL, 0, NULL);
-            const char *mime = ctype;
-            if (g_strcmp0(mime, "image/jpg") == 0)
-                mime = "image/jpeg";
-            if (ada_attachment_mime_allowed(mime)) {
-                attachment_add_file(app, path);
-            } else {
-                char *ins = strchr(path, ' ')
-                    ? g_strdup_printf("@\"%s\" ", path)
-                    : g_strdup_printf("@%s ", path);
-                input_append_text(app, ins);
-                g_free(ins);
+    if (app) {
+        guint n = g_list_model_get_n_items(files);
+        for (guint i = 0; i < n; i++) {
+            GFile *f = g_list_model_get_item(files, i);
+            if (!f)
+                continue;
+            char *path = g_file_get_path(f);
+            if (path) {
+                char *ctype = g_content_type_guess(path, NULL, 0, NULL);
+                const char *mime = ctype;
+                if (g_strcmp0(mime, "image/jpg") == 0)
+                    mime = "image/jpeg";
+                if (ada_attachment_mime_allowed(mime)) {
+                    attachment_add_file(app, path);
+                } else {
+                    char *ins = strchr(path, ' ')
+                        ? g_strdup_printf("@\"%s\" ", path)
+                        : g_strdup_printf("@%s ", path);
+                    input_append_text(app, ins);
+                    g_free(ins);
+                }
+                g_free(ctype);
             }
-            g_free(ctype);
+            g_free(path);
+            g_object_unref(f);
         }
-        g_free(path);
-        g_object_unref(f);
     }
     g_object_unref(files);
 }
@@ -4474,7 +4924,8 @@ static void on_upload_file_clicked(GtkButton *button, gpointer user_data)
     GtkFileDialog *dlg = gtk_file_dialog_new();
     gtk_file_dialog_set_title(dlg, tr("选择要引用的文件"));
     gtk_file_dialog_open_multiple(dlg, app->window, NULL,
-                                  on_upload_file_chosen, app);
+                                  on_upload_file_chosen,
+                                  async_ctx_new(app));
     g_object_unref(dlg);
 }
 
@@ -4555,19 +5006,25 @@ static void on_clipboard_text_ready(GObject *source, GAsyncResult *res,
                                     gpointer user_data)
 {
     struct ClipboardWatch *w = user_data;
-    if (!w || !w->app)
-        return;
     char *text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), res, NULL);
-    if (text && *text)
+    if (!w) {
+        g_free(text);
+        return;
+    }
+    if (w->pending_reads > 0)
+        w->pending_reads--;
+    if (w->app && !w->destroyed && text && *text)
         clipboard_history_push(w->app, text);
     g_free(text);
+    clip_watch_maybe_free(w);
 }
 
 static void on_clipboard_changed(GdkClipboard *clipboard, gpointer user_data)
 {
     struct ClipboardWatch *w = user_data;
-    if (!w || !w->app)
+    if (!w || !w->app || w->destroyed || !w->cancel)
         return;
+    w->pending_reads++;
     gdk_clipboard_read_text_async(clipboard, w->cancel,
                                   on_clipboard_text_ready, w);
 }
@@ -4705,10 +5162,12 @@ static void on_paste_clicked(GtkButton *button, gpointer user_data)
 {
     App *app = user_data;
     app->paste_button = GTK_WIDGET(button);
-    if (app->clip_watch) {
+    struct ClipboardWatch *w = app->clip_watch;
+    if (w && w->cancel && !w->destroyed) {
         GdkClipboard *cb = gtk_widget_get_clipboard(GTK_WIDGET(button));
-        gdk_clipboard_read_text_async(cb, app->clip_watch->cancel,
-                                      on_paste_fetch_done, app->clip_watch);
+        w->pending_reads++;
+        gdk_clipboard_read_text_async(cb, w->cancel,
+                                      on_paste_fetch_done, w);
     } else {
         show_paste_history_popover(app);
     }
@@ -4718,14 +5177,22 @@ static void on_paste_fetch_done(GObject *source, GAsyncResult *res,
                                 gpointer user_data)
 {
     struct ClipboardWatch *w = user_data;
-    App *app = w ? w->app : NULL;
-    if (!app)
-        return;
     char *text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), res, NULL);
-    if (text && *text)
-        clipboard_history_push(app, text);
+    App *app = NULL;
+    if (w) {
+        if (w->pending_reads > 0)
+            w->pending_reads--;
+        app = w->app;
+        if (app && !w->destroyed && text && *text)
+            clipboard_history_push(app, text);
+    }
     g_free(text);
-    show_paste_history_popover(app);
+    if (w && w->destroyed) {
+        clip_watch_maybe_free(w);
+        return;
+    }
+    if (app)
+        show_paste_history_popover(app);
 }
 
 static void on_clear_input_clicked(GtkButton *button, gpointer user_data)
@@ -4824,6 +5291,65 @@ static void activate(GtkApplication *gtk_app, gpointer user_data)
     gtk_widget_set_margin_end(root, 6);
     gtk_window_set_child(app->window, root);
 
+    /* Main area: session sidebar + chat/composer */
+    GtkWidget *paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+    gtk_widget_set_vexpand(paned, TRUE);
+
+    GtkWidget *sidebar = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_set_size_request(sidebar, 250, -1);
+    GtkWidget *sb_header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    GtkWidget *new_btn = ada_icon_button_new_themed(
+        "new-session", tr("在选定目录新建会话"),
+        tr("在选定目录新建会话 (Ctrl+N)"));
+    gtk_widget_set_hexpand(new_btn, TRUE);
+    g_signal_connect(new_btn, "clicked", G_CALLBACK(on_new_session_clicked), app);
+    gtk_box_append(GTK_BOX(sb_header), new_btn);
+    GtkWidget *refresh_sessions = ada_icon_button_new("refresh", tr("刷新会话列表"));
+    g_signal_connect(refresh_sessions, "clicked",
+                     G_CALLBACK(on_sessions_refresh_clicked), app);
+    gtk_box_append(GTK_BOX(sb_header), refresh_sessions);
+    gtk_box_append(GTK_BOX(sidebar), sb_header);
+
+    GtkWidget *search = gtk_search_entry_new();
+    app->session_search = GTK_EDITABLE(search);
+    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(search), tr("搜索会话…"));
+    g_signal_connect(search, "search-changed",
+                     G_CALLBACK(on_session_search_changed), app);
+    gtk_box_append(GTK_BOX(sidebar), search);
+
+    app->session_list = GTK_LIST_BOX(gtk_list_box_new());
+    gtk_list_box_set_selection_mode(app->session_list, GTK_SELECTION_NONE);
+    gtk_list_box_set_activate_on_single_click(app->session_list, TRUE);
+    g_signal_connect(app->session_list, "row-activated",
+                     G_CALLBACK(on_session_row_activated), app);
+    GtkWidget *sb_scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sb_scroll),
+                                   GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(sb_scroll, TRUE);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sb_scroll),
+                                  GTK_WIDGET(app->session_list));
+    gtk_box_append(GTK_BOX(sidebar), sb_scroll);
+
+    GtkWidget *plugin_btn = ada_icon_button_new_themed("plugin", tr("插件 / 扩展"),
+                                                       tr("管理 PI 插件与扩展包"));
+    g_signal_connect_swapped(plugin_btn, "clicked",
+                             G_CALLBACK(open_plugin_dialog), app);
+    gtk_box_append(GTK_BOX(sidebar), plugin_btn);
+    GtkWidget *sb_footer = gtk_label_new(tr("左键切换会话，右键重命名/删除"));
+    gtk_widget_add_css_class(sb_footer, "dim-label");
+    gtk_widget_add_css_class(sb_footer, "ada-session-meta");
+    gtk_box_append(GTK_BOX(sidebar), sb_footer);
+    gtk_paned_set_start_child(GTK_PANED(paned), sidebar);
+    gtk_paned_set_resize_start_child(GTK_PANED(paned), FALSE);
+    gtk_paned_set_shrink_start_child(GTK_PANED(paned), FALSE);
+
+    GtkWidget *right = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_set_vexpand(right, TRUE);
+    gtk_widget_set_hexpand(right, TRUE);
+    gtk_widget_set_vexpand(sidebar, TRUE);
+    app->conversation_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_set_vexpand(app->conversation_box, TRUE);
+    gtk_widget_set_hexpand(app->conversation_box, TRUE);
     /* Toolbar */
     GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     app->model_dropdown = GTK_DROP_DOWN(gtk_drop_down_new(NULL, NULL));
@@ -4872,6 +5398,7 @@ static void activate(GtkApplication *gtk_app, gpointer user_data)
     gtk_box_append(GTK_BOX(toolbar), GTK_WIDGET(app->stats_label));
 
     app->stop_button = GTK_BUTTON(ada_icon_button_new("stop", tr("停止当前生成")));
+    gtk_widget_set_sensitive(GTK_WIDGET(app->stop_button), FALSE);
     g_signal_connect(app->stop_button, "clicked", G_CALLBACK(on_stop_clicked), app);
     gtk_box_append(GTK_BOX(toolbar), GTK_WIDGET(app->stop_button));
 
@@ -4880,67 +5407,15 @@ static void activate(GtkApplication *gtk_app, gpointer user_data)
     g_signal_connect(app->restart_button, "clicked",
                      G_CALLBACK(on_restart_clicked), app);
     gtk_box_append(GTK_BOX(toolbar), GTK_WIDGET(app->restart_button));
-    gtk_box_append(GTK_BOX(root), toolbar);
+    GtkWidget *close_session_btn = ada_icon_button_new(
+        "close", tr("退出当前会话"));
+    g_signal_connect(close_session_btn, "clicked",
+                     G_CALLBACK(on_close_session_clicked), app);
+    gtk_box_append(GTK_BOX(toolbar), close_session_btn);
+    app->main_toolbar = toolbar;
 
-    /* Main area: session sidebar + chat/composer */
-    GtkWidget *paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
-    gtk_widget_set_vexpand(paned, TRUE);
+    gtk_box_append(GTK_BOX(app->conversation_box), toolbar);
 
-    GtkWidget *sidebar = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-    gtk_widget_set_size_request(sidebar, 250, -1);
-    GtkWidget *sb_header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-    GtkWidget *new_btn = ada_icon_button_new_themed("new-session", tr("新建会话"),
-                                                    tr("新建会话 (Ctrl+N)"));
-    gtk_widget_set_hexpand(new_btn, TRUE);
-    g_signal_connect(new_btn, "clicked", G_CALLBACK(on_new_session_clicked), app);
-    gtk_box_append(GTK_BOX(sb_header), new_btn);
-    GtkWidget *new_dir_btn = ada_icon_button_new("folder", tr("在选定目录新建会话"));
-    g_signal_connect(new_dir_btn, "clicked",
-                     G_CALLBACK(on_new_session_dir_clicked), app);
-    gtk_box_append(GTK_BOX(sb_header), new_dir_btn);
-    GtkWidget *refresh_sessions = ada_icon_button_new("refresh", tr("刷新会话列表"));
-    g_signal_connect(refresh_sessions, "clicked",
-                     G_CALLBACK(on_sessions_refresh_clicked), app);
-    gtk_box_append(GTK_BOX(sb_header), refresh_sessions);
-    gtk_box_append(GTK_BOX(sidebar), sb_header);
-
-    GtkWidget *search = gtk_search_entry_new();
-    app->session_search = GTK_EDITABLE(search);
-    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(search), tr("搜索会话…"));
-    g_signal_connect(search, "search-changed",
-                     G_CALLBACK(on_session_search_changed), app);
-    gtk_box_append(GTK_BOX(sidebar), search);
-
-    app->session_list = GTK_LIST_BOX(gtk_list_box_new());
-    gtk_list_box_set_selection_mode(app->session_list, GTK_SELECTION_NONE);
-    gtk_list_box_set_activate_on_single_click(app->session_list, TRUE);
-    g_signal_connect(app->session_list, "row-activated",
-                     G_CALLBACK(on_session_row_activated), app);
-    GtkWidget *sb_scroll = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sb_scroll),
-                                   GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-    gtk_widget_set_vexpand(sb_scroll, TRUE);
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sb_scroll),
-                                  GTK_WIDGET(app->session_list));
-    gtk_box_append(GTK_BOX(sidebar), sb_scroll);
-
-    GtkWidget *plugin_btn = ada_icon_button_new_themed("plugin", tr("插件 / 扩展"),
-                                                       tr("管理 PI 插件与扩展包"));
-    g_signal_connect_swapped(plugin_btn, "clicked",
-                             G_CALLBACK(open_plugin_dialog), app);
-    gtk_box_append(GTK_BOX(sidebar), plugin_btn);
-    GtkWidget *sb_footer = gtk_label_new(tr("左键切换会话，右键重命名/删除"));
-    gtk_widget_add_css_class(sb_footer, "dim-label");
-    gtk_widget_add_css_class(sb_footer, "ada-session-meta");
-    gtk_box_append(GTK_BOX(sidebar), sb_footer);
-    gtk_paned_set_start_child(GTK_PANED(paned), sidebar);
-    gtk_paned_set_resize_start_child(GTK_PANED(paned), FALSE);
-    gtk_paned_set_shrink_start_child(GTK_PANED(paned), FALSE);
-
-    GtkWidget *right = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-    gtk_widget_set_vexpand(right, TRUE);
-    gtk_widget_set_hexpand(right, TRUE);
-    gtk_widget_set_vexpand(sidebar, TRUE);
     app->chat_scroll = GTK_SCROLLED_WINDOW(gtk_scrolled_window_new());
     gtk_widget_set_vexpand(GTK_WIDGET(app->chat_scroll), TRUE);
     gtk_widget_set_hexpand(GTK_WIDGET(app->chat_scroll), TRUE);
@@ -5004,7 +5479,10 @@ static void activate(GtkApplication *gtk_app, gpointer user_data)
         g_signal_connect(vadj, "value-changed",
                          G_CALLBACK(on_chat_vadj_value_changed), app);
     }
-    gtk_box_append(GTK_BOX(right), GTK_WIDGET(app->chat_scroll));
+    gtk_box_append(GTK_BOX(app->conversation_box), GTK_WIDGET(app->chat_scroll));
+
+    /* Bottom layer: notice + attachments + composer toolbar + input */
+    GtkWidget *composer_area = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
 
     /* Status notice (not part of conversation) */
     app->notice_label = GTK_LABEL(gtk_label_new(""));
@@ -5015,16 +5493,36 @@ static void activate(GtkApplication *gtk_app, gpointer user_data)
     gtk_widget_add_css_class(GTK_WIDGET(app->notice_label), "dim-label");
     gtk_widget_add_css_class(GTK_WIDGET(app->notice_label), "ada-session-meta");
     gtk_widget_set_visible(GTK_WIDGET(app->notice_label), FALSE);
-    gtk_box_append(GTK_BOX(right), GTK_WIDGET(app->notice_label));
+    gtk_box_append(GTK_BOX(composer_area), GTK_WIDGET(app->notice_label));
 
     /* Attachment chips */
     app->attach_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_set_visible(app->attach_box, FALSE);
-    gtk_box_append(GTK_BOX(right), app->attach_box);
+    gtk_box_append(GTK_BOX(composer_area), app->attach_box);
 
     /* Composer toolbar (above input, below attachment chips) */
     GtkWidget *composer_toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     gtk_widget_add_css_class(composer_toolbar, "ada-composer-toolbar");
+    GtkWidget *cwd_btn = gtk_button_new();
+    app->cwd_button = cwd_btn;
+    gtk_widget_add_css_class(cwd_btn, "flat");
+    gtk_widget_add_css_class(cwd_btn, "ada-cwd-button");
+    GtkWidget *cwd_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+    gtk_box_append(GTK_BOX(cwd_box), ada_icon_new("folder", 16));
+    app->cwd_button_label = gtk_label_new("");
+    gtk_label_set_ellipsize(GTK_LABEL(app->cwd_button_label),
+                            PANGO_ELLIPSIZE_MIDDLE);
+    gtk_label_set_max_width_chars(GTK_LABEL(app->cwd_button_label), 32);
+    gtk_label_set_xalign(GTK_LABEL(app->cwd_button_label), 0.0f);
+    gtk_box_append(GTK_BOX(cwd_box), app->cwd_button_label);
+    gtk_button_set_child(GTK_BUTTON(cwd_btn), cwd_box);
+    g_signal_connect(cwd_btn, "clicked",
+                     G_CALLBACK(on_cwd_button_clicked), app);
+    gtk_box_append(GTK_BOX(composer_toolbar), cwd_btn);
+    GtkWidget *cwd_sep = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
+    gtk_widget_set_margin_start(cwd_sep, 2);
+    gtk_widget_set_margin_end(cwd_sep, 2);
+    gtk_box_append(GTK_BOX(composer_toolbar), cwd_sep);
     GtkWidget *btn_img = ada_icon_button_new_themed("image", tr("上传图片"),
                                                     tr("选择图片附件（也可拖拽图片到输入区）"));
     g_signal_connect(btn_img, "clicked", G_CALLBACK(on_attach_clicked), app);
@@ -5045,7 +5543,8 @@ static void activate(GtkApplication *gtk_app, gpointer user_data)
                                                       tr("清空输入内容和附件"));
     g_signal_connect(btn_clear, "clicked", G_CALLBACK(on_clear_input_clicked), app);
     gtk_box_append(GTK_BOX(composer_toolbar), btn_clear);
-    gtk_box_append(GTK_BOX(right), composer_toolbar);
+    gtk_box_append(GTK_BOX(composer_area), composer_toolbar);
+    update_cwd_button(app);
 
     /* Input area */
     GtkWidget *input_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
@@ -5072,8 +5571,10 @@ static void activate(GtkApplication *gtk_app, gpointer user_data)
                               GTK_EVENT_CONTROLLER(drop));
     if (app->clip_watch) {
         GdkClipboard *clipboard = gtk_widget_get_clipboard(GTK_WIDGET(app->input_view));
-        g_signal_connect(clipboard, "changed",
-                         G_CALLBACK(on_clipboard_changed), app->clip_watch);
+        app->clip_watch->clipboard = g_object_ref(clipboard);
+        app->clip_watch->changed_handler_id =
+            g_signal_connect(clipboard, "changed",
+                             G_CALLBACK(on_clipboard_changed), app->clip_watch);
     }
 
     GtkWidget *send_btn = gtk_button_new();
@@ -5092,7 +5593,28 @@ static void activate(GtkApplication *gtk_app, gpointer user_data)
     g_signal_connect(app->send_button, "clicked", G_CALLBACK(on_send_clicked), app);
     gtk_box_append(GTK_BOX(input_box), input_scroll);
     gtk_box_append(GTK_BOX(input_box), send_btn);
-    gtk_box_append(GTK_BOX(right), input_box);
+    gtk_box_append(GTK_BOX(composer_area), input_box);
+    gtk_box_append(GTK_BOX(app->conversation_box), composer_area);
+
+    /* Empty placeholder shown when no conversation is active. */
+    app->empty_placeholder = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_halign(app->empty_placeholder, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(app->empty_placeholder, GTK_ALIGN_CENTER);
+    gtk_widget_set_vexpand(app->empty_placeholder, TRUE);
+    gtk_widget_set_hexpand(app->empty_placeholder, TRUE);
+    GtkWidget *empty_icon = ada_icon_new("chat", 48);
+    gtk_widget_set_halign(empty_icon, GTK_ALIGN_CENTER);
+    gtk_widget_add_css_class(empty_icon, "dim-label");
+    gtk_box_append(GTK_BOX(app->empty_placeholder), empty_icon);
+    GtkWidget *empty_lbl = gtk_label_new(
+        tr("请选择左侧会话，或点击“在选定目录新建会话”开始"));
+    gtk_label_set_wrap(GTK_LABEL(empty_lbl), TRUE);
+    gtk_label_set_justify(GTK_LABEL(empty_lbl), GTK_JUSTIFY_CENTER);
+    gtk_label_set_max_width_chars(GTK_LABEL(empty_lbl), 36);
+    gtk_widget_add_css_class(empty_lbl, "dim-label");
+    gtk_box_append(GTK_BOX(app->empty_placeholder), empty_lbl);
+    gtk_box_append(GTK_BOX(right), app->empty_placeholder);
+    gtk_box_append(GTK_BOX(right), app->conversation_box);
     gtk_paned_set_end_child(GTK_PANED(paned), right);
     gtk_paned_set_resize_end_child(GTK_PANED(paned), TRUE);
     gtk_box_append(GTK_BOX(root), paned);
@@ -5111,7 +5633,7 @@ static void activate(GtkApplication *gtk_app, gpointer user_data)
 
     /* PI client */
     app->pi_argv = build_pi_argv(app, NULL);
-    start_pi_client(app);
+    set_session_active(app, FALSE);
     sessions_reload(app);
     schedule_refresh(app);
     gtk_window_present(app->window);
