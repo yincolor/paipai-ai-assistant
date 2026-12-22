@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Paipai AI Assistant
+Name[zh_CN]=派派AI助手
+Comment=派派AI助手 — AI 桌面窗口客户端
+Comment[en]=Paipai AI Assistant — AI desktop client for the PI coding agent
+Exec=paipai-ai-assistant
+Icon=paipai-ai-assistant
+Terminal=false
+Categories=Development;Utility;
+Keywords=AI;Agent;PI;Assistant;Paipai;派派;
+StartupNotify=true
