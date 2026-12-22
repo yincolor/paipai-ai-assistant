@@ -44,6 +44,13 @@ gboolean pi_client_request(PiClient *c, const char *type, JsonObject *payload,
                            guint timeout_ms, PiResponseCb cb, gpointer user_data,
                            GDestroyNotify user_data_destroy);
 
+/* Like pi_client_request(), but stores the generated request id in *out_id
+ * (caller frees) when out_id is non-NULL. Used to match streamed events. */
+gboolean pi_client_request_id(PiClient *c, const char *type, JsonObject *payload,
+                              guint timeout_ms, PiResponseCb cb,
+                              gpointer user_data, GDestroyNotify user_data_destroy,
+                              char **out_id);
+
 gboolean pi_client_send_raw(PiClient *c, JsonObject *payload,
                             const char *id, const char *type);
 
@@ -54,6 +61,17 @@ gboolean pi_client_abort(PiClient *c, guint timeout_ms,
                          PiResponseCb cb, gpointer ud, GDestroyNotify destroy);
 gboolean pi_client_get_state(PiClient *c, guint timeout_ms,
                              PiResponseCb cb, gpointer ud, GDestroyNotify destroy);
+
+/* Execute a shell command through the RPC `bash` command. If out_id is
+ * non-NULL it receives the request id (caller frees) used to correlate
+ * streamed bash_execution_update events. */
+gboolean pi_client_bash(PiClient *c, const char *command,
+                        gboolean exclude_from_context, guint timeout_ms,
+                        PiResponseCb cb, gpointer ud, GDestroyNotify destroy,
+                        char **out_id);
+gboolean pi_client_abort_bash(PiClient *c, guint timeout_ms,
+                              PiResponseCb cb, gpointer ud,
+                              GDestroyNotify destroy);
 
 gboolean pi_client_is_running(PiClient *c);
 gsize pi_client_pending_write(PiClient *c);

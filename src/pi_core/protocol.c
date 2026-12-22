@@ -155,9 +155,11 @@ gboolean pi_protocol_send_raw(PiProtocol *p, JsonObject *payload,
     return ok;
 }
 
-gboolean pi_protocol_request(PiProtocol *p, const char *type, JsonObject *payload,
-                             guint timeout_ms, PiResponseCb cb, gpointer user_data,
-                             GDestroyNotify user_data_destroy)
+gboolean pi_protocol_request_id(PiProtocol *p, const char *type,
+                                JsonObject *payload, guint timeout_ms,
+                                PiResponseCb cb, gpointer user_data,
+                                GDestroyNotify user_data_destroy,
+                                char **out_id)
 {
     g_return_val_if_fail(p != NULL, FALSE);
     g_return_val_if_fail(type != NULL, FALSE);
@@ -185,8 +187,18 @@ gboolean pi_protocol_request(PiProtocol *p, const char *type, JsonObject *payloa
     if (timeout_ms > 0) {
         e->timeout_id = g_timeout_add(timeout_ms, on_pending_timeout, e);
     }
+    if (out_id)
+        *out_id = g_strdup(id);
     g_free(id);
     return TRUE;
+}
+
+gboolean pi_protocol_request(PiProtocol *p, const char *type, JsonObject *payload,
+                             guint timeout_ms, PiResponseCb cb, gpointer user_data,
+                             GDestroyNotify user_data_destroy)
+{
+    return pi_protocol_request_id(p, type, payload, timeout_ms, cb, user_data,
+                                  user_data_destroy, NULL);
 }
 
 void pi_protocol_handle_line(PiProtocol *p, const char *line, size_t len)

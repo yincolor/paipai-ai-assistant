@@ -33,6 +33,7 @@ logf = open(args.log, "a", encoding="utf-8") if args.log else None
 running = False
 waiting_ext = None
 blocked_ext_result = None
+running_bash_id = None
 
 
 def emit(record):
@@ -278,7 +279,48 @@ while True:
         if running:
             running = False
             emit({"type": "agent_settled", "aborted": True})
-    elif cmd in ("abort_bash", "abort_retry", "clear_queue", "compact",
+    elif cmd == "abort_bash":
+        if running_bash_id is not None:
+            bid = running_bash_id
+            running_bash_id = None
+            respond(bid, "bash", True, data={
+                "output": "working\n", "exitCode": -1, "cancelled": True,
+                "truncated": False})
+        respond(req_id, "abort_bash", True, data={})
+    elif cmd == "bash":
+        command = obj.get("command") or ""
+        if running_bash_id is not None:
+            respond(req_id, "bash", False, error="bash already running")
+            continue
+        if command == "hold":
+            running_bash_id = req_id
+            emit({"type": "bash_execution_update", "id": req_id,
+                  "delta": "working\n"})
+            continue
+        if command.startswith("stream"):
+            chunks = ["line1\n", "line2\n"]
+            for ch in chunks:
+                emit({"type": "bash_execution_update", "id": req_id,
+                      "delta": ch})
+            respond(req_id, "bash", True, data={
+                "output": "".join(chunks), "exitCode": 0,
+                "cancelled": False, "truncated": False})
+        elif command == "fail":
+            emit({"type": "bash_execution_update", "id": req_id,
+                  "delta": "boom\n"})
+            respond(req_id, "bash", True, data={
+                "output": "boom\n", "exitCode": 2,
+                "cancelled": False, "truncated": False})
+        elif command == "truncated":
+            respond(req_id, "bash", True, data={
+                "output": "partial\n", "exitCode": 0,
+                "cancelled": False, "truncated": True,
+                "fullOutputPath": "/tmp/full.log"})
+        else:
+            respond(req_id, "bash", True, data={
+                "output": command + "\n", "exitCode": 0,
+                "cancelled": False, "truncated": False})
+    elif cmd in ("abort_retry", "clear_queue", "compact",
                  "new_session", "set_auto_compaction", "set_auto_retry",
                  "set_thinking_level", "set_steering_mode",
                  "set_follow_up_mode", "set_session_name", "switch_session",
@@ -304,10 +346,6 @@ while True:
             "contextUsage": {"tokens": 100, "contextWindow": 200000,
                              "percent": 0.05},
         })
-    elif cmd == "bash":
-        respond(req_id, "bash", True, data={
-            "output": "ok\n", "exitCode": 0, "cancelled": False,
-            "truncated": False})
     else:
         respond(req_id, cmd or "", False, error=f"Unknown command: {cmd}")
 

@@ -193,10 +193,19 @@ gboolean pi_client_request(PiClient *c, const char *type, JsonObject *payload,
                            guint timeout_ms, PiResponseCb cb, gpointer user_data,
                            GDestroyNotify user_data_destroy)
 {
+    return pi_client_request_id(c, type, payload, timeout_ms, cb, user_data,
+                                user_data_destroy, NULL);
+}
+
+gboolean pi_client_request_id(PiClient *c, const char *type, JsonObject *payload,
+                              guint timeout_ms, PiResponseCb cb,
+                              gpointer user_data, GDestroyNotify user_data_destroy,
+                              char **out_id)
+{
     if (!c || !c->protocol)
         return FALSE;
-    return pi_protocol_request(c->protocol, type, payload, timeout_ms, cb,
-                               user_data, user_data_destroy);
+    return pi_protocol_request_id(c->protocol, type, payload, timeout_ms, cb,
+                                  user_data, user_data_destroy, out_id);
 }
 
 gboolean pi_client_send_raw(PiClient *c, JsonObject *payload,
@@ -227,6 +236,28 @@ gboolean pi_client_get_state(PiClient *c, guint timeout_ms,
                              PiResponseCb cb, gpointer ud, GDestroyNotify destroy)
 {
     return pi_client_request(c, "get_state", NULL, timeout_ms, cb, ud, destroy);
+}
+
+gboolean pi_client_bash(PiClient *c, const char *command,
+                        gboolean exclude_from_context, guint timeout_ms,
+                        PiResponseCb cb, gpointer ud, GDestroyNotify destroy,
+                        char **out_id)
+{
+    JsonObject *p = json_object_new();
+    json_object_set_string_member(p, "command", command ? command : "");
+    if (exclude_from_context)
+        json_object_set_boolean_member(p, "excludeFromContext", TRUE);
+    gboolean ok = pi_client_request_id(c, "bash", p, timeout_ms, cb, ud,
+                                       destroy, out_id);
+    json_object_unref(p);
+    return ok;
+}
+
+gboolean pi_client_abort_bash(PiClient *c, guint timeout_ms,
+                              PiResponseCb cb, gpointer ud,
+                              GDestroyNotify destroy)
+{
+    return pi_client_request(c, "abort_bash", NULL, timeout_ms, cb, ud, destroy);
 }
 
 gboolean pi_client_is_running(PiClient *c)

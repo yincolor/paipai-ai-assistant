@@ -292,6 +292,24 @@ static void test_events(void)
     write_clear(&w);
 }
 
+static void test_request_id_out(void)
+{
+    FakeWriter w;
+    write_init(&w);
+    PiProtocol *p = pi_protocol_new(write_cb, &w);
+
+    char *out_id = NULL;
+    g_assert_true(pi_protocol_request_id(p, "bash", NULL, 0, NULL, NULL,
+                                         NULL, &out_id));
+    g_assert_nonnull(out_id);
+    char *frame_id = extract_id(frame_at(&w, 0));
+    g_assert_cmpstr(out_id, ==, frame_id);
+    g_free(out_id);
+    g_free(frame_id);
+    pi_protocol_free(p);
+    write_clear(&w);
+}
+
 int main(void)
 {
     test_request_response();
@@ -299,6 +317,7 @@ int main(void)
     test_timeout();
     test_free_with_pending();
     test_events();
+    test_request_id_out();
     g_print("test_protocol: OK\n");
     return 0;
 }

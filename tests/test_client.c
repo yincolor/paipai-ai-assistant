@@ -13,6 +13,8 @@ typedef struct {
     gboolean saw_ext_request;
     gboolean auto_reply_ext;
     gboolean saw_prompt_response;
+    GString *bash_deltas;
+    char *bash_update_id;
 } App;
 
 typedef struct {
@@ -66,6 +68,16 @@ static void app_on_event(JsonObject *record, gpointer user_data)
     const char *type = pi_json_obj_get_string(record, "type");
     if (g_strcmp0(type, "agent_start") == 0)
         app->saw_prompt_response = TRUE;
+    if (g_strcmp0(type, "bash_execution_update") == 0) {
+        const char *delta = pi_json_obj_get_string(record, "delta");
+        const char *id = pi_json_obj_get_string(record, "id");
+        if (!app->bash_deltas)
+            app->bash_deltas = g_string_new(NULL);
+        if (delta)
+            g_string_append(app->bash_deltas, delta);
+        g_free(app->bash_update_id);
+        app->bash_update_id = g_strdup(id);
+    }
     if (g_strcmp0(type, "extension_ui_request") == 0) {
         app->saw_ext_request = TRUE;
         if (app->auto_reply_ext) {
@@ -103,6 +115,12 @@ static gboolean resp_done(gpointer ud)
 {
     Resp *r = ud;
     return r->called;
+}
+
+static gboolean bash_update_pred(gpointer ud)
+{
+    App *app = ud;
+    return app->bash_deltas && app->bash_deltas->len > 0;
 }
 
 static gboolean exited_done(gpointer ud)
@@ -318,6 +336,41 @@ static void test_full_session(void)
     g_assert_true(name_pred(&we));
     g_assert_true(app.saw_ext_request);
 
+    /* --- bash command with streaming updates --- */
+    char *bash_id = NULL;
+    g_assert_true(pi_client_bash(c, "stream", FALSE, 1000, simple_resp_cb,
+                                 &r, NULL, &bash_id));
+    g_assert_nonnull(bash_id);
+    pump_until(resp_done, &r, 2000);
+    g_assert_true(r.called && r.success);
+    g_assert_nonnull(strstr(r.data_text, "line1"));
+    g_assert_nonnull(strstr(r.data_text, "line2"));
+    g_assert_cmpstr(app.bash_update_id, ==, bash_id);
+    g_assert_cmpstr(app.bash_deltas->str, ==, "line1\nline2\n");
+    resp_clear(&r);
+    g_free(bash_id);
+
+    /* --- bash abort: hold command, then abort_bash --- */
+    g_free(app.bash_update_id);
+    app.bash_update_id = NULL;
+    g_string_truncate(app.bash_deltas, 0);
+    Resp rab = {0};
+    char *bash_id2 = NULL;
+    g_assert_true(pi_client_bash(c, "hold", TRUE, 1000, simple_resp_cb,
+                                 &r, NULL, &bash_id2));
+    g_assert_nonnull(bash_id2);
+    pump_until(bash_update_pred, &app, 2000);
+    g_assert_cmpstr(app.bash_deltas->str, ==, "working\n");
+    g_assert_true(pi_client_abort_bash(c, 1000, simple_resp_cb, &rab, NULL));
+    pump_until(resp_done, &rab, 2000);
+    g_assert_true(rab.called && rab.success);
+    pump_until(resp_done, &r, 2000);
+    g_assert_true(r.called && r.success);
+    g_assert_nonnull(strstr(r.data_text, "cancelled"));
+    resp_clear(&rab);
+    resp_clear(&r);
+    g_free(bash_id2);
+
     /* --- crash: exit reported, stderr captured --- */
     g_assert_true(pi_client_prompt(c, "crash", 1000, simple_resp_cb, &r, NULL));
     pump_until(resp_done, &r, 2000);
@@ -331,6 +384,9 @@ static void test_full_session(void)
     g_assert_nonnull(strstr(pi_client_stderr_log(c), "fake pi crashing"));
 
     g_state_client = NULL;
+    g_free(app.bash_update_id);
+    if (app.bash_deltas)
+        g_string_free(app.bash_deltas, TRUE);
     pi_client_free(c);
 }
 

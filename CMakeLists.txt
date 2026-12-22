@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(paipai-ai-assistant VERSION 1.0.0 LANGUAGES C)
+project(paipai-ai-assistant VERSION 1.1.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -10,6 +10,7 @@ option(ADA_TSAN "Enable ThreadSanitizer" OFF)
 option(ADA_BUILD_TESTS "Build unit/integration tests (ctest targets)" OFF)
 
 find_package(PkgConfig REQUIRED)
+pkg_check_modules(GLIB REQUIRED IMPORTED_TARGET glib-2.0)
 pkg_check_modules(JSONGLIB REQUIRED IMPORTED_TARGET json-glib-1.0)
 pkg_check_modules(GTK4 REQUIRED IMPORTED_TARGET gtk4)
 find_program(GLIB_COMPILE_RESOURCES glib-compile-resources REQUIRED)
@@ -30,6 +31,13 @@ add_library(ada_cjson STATIC
 )
 target_include_directories(ada_cjson PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/cJSON)
 target_compile_options(ada_cjson PRIVATE -w)
+
+add_library(ada_md4c STATIC
+  third_party/md4c/md4c.c
+  third_party/md4c/entity.c
+)
+target_include_directories(ada_md4c PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/md4c)
+target_compile_options(ada_md4c PRIVATE -w)
 
 add_library(pi_core STATIC
   src/pi_core/framing.c
@@ -90,6 +98,11 @@ target_include_directories(test_pi_cli PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(test_pi_cli PRIVATE pi_core)
 add_test(NAME test_pi_cli COMMAND test_pi_cli)
 
+add_executable(test_markdown tests/test_markdown.c src/markdown.c)
+target_include_directories(test_markdown PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_markdown PRIVATE ada_md4c PkgConfig::GLIB)
+add_test(NAME test_markdown COMMAND test_markdown)
+
 ada_add_test(test_fuzz_smoke)
 
 # Static i18n completeness check: every tr("...") literal must have a
@@ -115,9 +128,11 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/main.c)
     COMMENT "Compiling icon resources")
   add_executable(paipai-ai-assistant
     src/main.c src/config.c src/session_store.c src/session_history.c
-    src/attachments.c src/pi_cli.c src/i18n.c src/ui/extension_ui.c
-    src/ui/icons.c ${ADA_GENERATED_RESOURCES})
-  target_link_libraries(paipai-ai-assistant PRIVATE pi_core ada_cjson PkgConfig::GTK4)
+    src/attachments.c src/pi_cli.c src/i18n.c src/markdown.c
+    src/ui/extension_ui.c src/ui/icons.c src/ui/markdown_view.c
+    src/ui/bash_panel.c
+    ${ADA_GENERATED_RESOURCES})
+  target_link_libraries(paipai-ai-assistant PRIVATE pi_core ada_cjson ada_md4c PkgConfig::GTK4)
   target_include_directories(paipai-ai-assistant PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   set_source_files_properties(${ADA_GENERATED_RESOURCES} PROPERTIES
                               COMPILE_OPTIONS "-Wno-overlength-strings")

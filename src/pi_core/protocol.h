@@ -32,6 +32,16 @@ gboolean pi_protocol_request(PiProtocol *p, const char *type, JsonObject *payloa
                              guint timeout_ms, PiResponseCb cb, gpointer user_data,
                              GDestroyNotify user_data_destroy);
 
+/* Like pi_protocol_request(), but also stores a copy of the generated request
+ * id in *out_id (caller frees with g_free) when out_id is non-NULL. This is
+ * needed to correlate streamed events that echo the command id (e.g.
+ * bash_execution_update). */
+gboolean pi_protocol_request_id(PiProtocol *p, const char *type,
+                                JsonObject *payload, guint timeout_ms,
+                                PiResponseCb cb, gpointer user_data,
+                                GDestroyNotify user_data_destroy,
+                                char **out_id);
+
 /* Send a command without expecting a response (e.g. extension_ui_response). */
 gboolean pi_protocol_send_raw(PiProtocol *p, JsonObject *payload,
                               const char *id, const char *type);
