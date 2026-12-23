@@ -1,5 +1,6 @@
 #include "core/attachments.h"
 #include "core/config.h"
+#include "core/pi_locator.h"
 #include "core/util.h"
 #include "core/i18n.h"
 #include "core/chat_model.h"
@@ -135,6 +136,86 @@ int main(int argc, char **argv)
         const QString savedText = QString::fromUtf8(rf.readAll());
         CHECK(!savedText.contains(QStringLiteral("[General]")));
         CHECK(savedText.contains(QStringLiteral("[%General]")));
+    }
+
+    // Pi command discovery and validation.
+    {
+        QTemporaryDir home;
+        CHECK(home.isValid());
+        const QString binDir = home.filePath(QStringLiteral("bin"));
+        const QString hiddenBin = home.filePath(QStringLiteral(".bin"));
+        const QString localBin = home.filePath(QStringLiteral(".local/bin"));
+        CHECK(QDir().mkpath(binDir));
+        CHECK(QDir().mkpath(localBin));
+        const QStringList common = ada::piCommonSearchDirs(home.path());
+        CHECK(common.size() == 3);
+        CHECK(common.at(0) == QDir::cleanPath(binDir));
+        CHECK(common.at(1) == QDir::cleanPath(hiddenBin));
+        CHECK(common.at(2) == QDir::cleanPath(localBin));
+
+        auto writeScript = [](const QString &path, const QByteArray &body, bool executable) {
+            QFile f(path);
+            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                return false;
+            f.write(body);
+            f.close();
+            if (!executable)
+                return true;
+            return f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                    QFileDevice::ExeOwner | QFileDevice::ReadGroup |
+                                    QFileDevice::ExeGroup | QFileDevice::ReadOther |
+                                    QFileDevice::ExeOther);
+        };
+        const QString pi1 = QDir(binDir).filePath(QStringLiteral("pi"));
+        const QString pi2 = QDir(localBin).filePath(QStringLiteral("pi"));
+        CHECK(writeScript(pi1, "#!/bin/sh\necho fake-pi 1.0\n", true));
+        CHECK(writeScript(pi2, "#!/bin/sh\necho fake-pi 1.0\n", true));
+        const QString bad = QDir(localBin).filePath(QStringLiteral("bad-pi"));
+        CHECK(writeScript(bad, "#!/bin/sh\necho bad 1.0 >&2\nexit 3\n", true));
+        const QString nonexec = QDir(localBin).filePath(QStringLiteral("nonexec-pi"));
+        CHECK(writeScript(nonexec, "#!/bin/sh\necho nope\n", false));
+
+        const QStringList found = ada::piFindCandidatesInDirs(
+            QStringLiteral("pi"), {binDir, hiddenBin, binDir, localBin});
+        CHECK(found.size() == 2);
+        CHECK(found.at(0) == QDir::cleanPath(pi1));
+        CHECK(found.at(1) == QDir::cleanPath(pi2));
+
+        QString err;
+        CHECK(ada::piValidateCommand(pi1, &err));
+        CHECK(err.isEmpty());
+        QString resolved;
+        CHECK(ada::piResolveConfiguredCommand(pi1, &resolved, &err));
+        CHECK(resolved == QDir::cleanPath(pi1));
+        CHECK(!ada::piValidateCommand(bad, &err));
+        CHECK(!err.isEmpty());
+        CHECK(!ada::piValidateCommand(nonexec, &err));
+        CHECK(!err.isEmpty());
+        CHECK(!ada::piValidateCommand(home.filePath(QStringLiteral("missing-pi")), &err));
+        CHECK(!err.isEmpty());
+        CHECK(!ada::piResolveConfiguredCommand(QString(), &resolved, &err));
+        CHECK(!err.isEmpty());
+
+        const QProcessEnvironment base = QProcessEnvironment::systemEnvironment();
+        const QProcessEnvironment env = ada::piEnvironmentForProgram(pi1, base);
+        CHECK(env.value(QStringLiteral("PATH")).startsWith(
+            QDir::cleanPath(binDir) + QLatin1Char(':')));
+
+        // Interactive shell PATH extraction uses markers and ignores startup noise.
+        const QString fakeShell = home.filePath(QStringLiteral("fake-shell"));
+        CHECK(writeScript(fakeShell,
+                          "#!/bin/sh\nprintf 'welcome\\n__ADA_PI_PATH_BEGIN__/tmp/pi-a:/tmp/pi-b__ADA_PI_PATH_END__\\n'\n",
+                          true));
+        const QByteArray oldShell = qgetenv("SHELL");
+        qputenv("SHELL", fakeShell.toUtf8());
+        const QStringList shellDirs = ada::piShellPathDirs(1000);
+        if (oldShell.isEmpty())
+            qunsetenv("SHELL");
+        else
+            qputenv("SHELL", oldShell);
+        CHECK(shellDirs.size() == 2);
+        CHECK(shellDirs.at(0) == QStringLiteral("/tmp/pi-a"));
+        CHECK(shellDirs.at(1) == QStringLiteral("/tmp/pi-b"));
     }
 
     // Terminal/extension text sanitizer strips ANSI/CR and control chars.

@@ -3,12 +3,18 @@
 #include "ui/message_bubble.h"
 #include "ui/virtual_chat_view.h"
 #include "ui/theme.h"
+#include "ui/pi_setup_dialog.h"
 
 #include <QApplication>
 #include <QImage>
 #include <QLabel>
 #include <QScrollBar>
+#include <QPushButton>
+#include <QRadioButton>
 #include <QToolButton>
+#include <QFile>
+#include <QLabel>
+#include <QTemporaryDir>
 #include <QTimer>
 
 #include <cstdio>
@@ -54,6 +60,50 @@ int main(int argc, char **argv)
             CHECK(!ada::themeIcon(name).isNull());
         CHECK(!ada::applyTheme(QStringLiteral("light")));
         CHECK(!ada::isDarkTheme());
+    }
+
+    // Pi setup dialog: candidates become an exclusive radio group, and an
+    // empty candidate list only shows the custom browse action.
+    {
+        ada::PiSetupDialog withCandidates(
+            {QStringLiteral("/tmp/pi-one"), QStringLiteral("/tmp/pi-two")});
+        const auto radios = withCandidates.findChildren<QRadioButton *>(
+            QStringLiteral("piCandidateRadio"));
+        CHECK(radios.size() == 2);
+        CHECK(withCandidates.findChild<QPushButton *>(QStringLiteral("piBrowseButton")));
+        CHECK(withCandidates.findChild<QPushButton *>(QStringLiteral("piConfirmButton")));
+        CHECK(withCandidates.selectedCommand().isEmpty());
+
+        ada::PiSetupDialog withoutCandidates({});
+        CHECK(withoutCandidates.findChildren<QRadioButton *>(
+                  QStringLiteral("piCandidateRadio")).isEmpty());
+        CHECK(withoutCandidates.findChild<QPushButton *>(QStringLiteral("piBrowseButton")));
+        CHECK(withoutCandidates.findChild<QWidget *>(QStringLiteral("piCandidateGroup"))->isHidden());
+
+        QTemporaryDir piRoot;
+        CHECK(piRoot.isValid());
+        const QString fakePi = piRoot.filePath(QStringLiteral("pi"));
+        {
+            QFile f(fakePi);
+            CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write("#!/bin/sh\necho fake-pi 1.0\n");
+            f.close();
+            CHECK(f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                   QFileDevice::ExeOwner | QFileDevice::ReadGroup |
+                                   QFileDevice::ExeGroup | QFileDevice::ReadOther |
+                                   QFileDevice::ExeOther));
+        }
+        ada::PiSetupDialog validDialog({fakePi});
+        validDialog.findChild<QPushButton *>(QStringLiteral("piConfirmButton"))->click();
+        CHECK(validDialog.result() == QDialog::Accepted);
+        CHECK(validDialog.selectedCommand() == QDir::cleanPath(fakePi));
+
+        ada::PiSetupDialog invalidDialog({piRoot.filePath(QStringLiteral("missing-pi"))});
+        invalidDialog.findChild<QPushButton *>(QStringLiteral("piConfirmButton"))->click();
+        CHECK(invalidDialog.result() != QDialog::Accepted);
+        CHECK(invalidDialog.selectedCommand().isEmpty());
+        QLabel *errLabel = invalidDialog.findChild<QLabel *>(QStringLiteral("piErrorLabel"));
+        CHECK(errLabel && !errLabel->isHidden() && !errLabel->text().isEmpty());
     }
 
     ada::ChatList list;

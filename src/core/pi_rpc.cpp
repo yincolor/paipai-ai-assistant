@@ -1,4 +1,5 @@
 #include "pi_rpc.h"
+#include "pi_locator.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -57,14 +58,7 @@ bool PiRpc::start(const QString &program, const QStringList &args, const QString
     if (!cwd.isEmpty() && QDir(cwd).exists())
         m_process->setWorkingDirectory(cwd);
 
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    const QFileInfo fi(program);
-    if (program.contains(QLatin1Char('/'))) {
-        const QString dir = fi.absolutePath();
-        const QString oldPath = env.value(QStringLiteral("PATH"));
-        env.insert(QStringLiteral("PATH"), oldPath.isEmpty() ? dir : dir + QLatin1Char(':') + oldPath);
-    }
-    m_process->setProcessEnvironment(env);
+    m_process->setProcessEnvironment(piEnvironmentForProgram(program));
 
     connect(m_process.get(), &QProcess::readyReadStandardOutput, this, &PiRpc::onReadyReadStdout);
     connect(m_process.get(), &QProcess::readyReadStandardError, this, &PiRpc::onReadyReadStderr);

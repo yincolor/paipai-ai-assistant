@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(paipai-ai-assistant VERSION 2.1.1 LANGUAGES C CXX)
+project(paipai-ai-assistant VERSION 2.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -25,6 +25,7 @@ add_library(ada_core STATIC
     src/core/attachments.h src/core/attachments.cpp
     src/core/markdown.h src/core/markdown.cpp
     src/core/pi_rpc.h src/core/pi_rpc.cpp
+    src/core/pi_locator.h src/core/pi_locator.cpp
     src/core/session_state.h src/core/session_state.cpp
     src/core/session_store.h src/core/session_store.cpp
     src/core/session_history.h src/core/session_history.cpp
@@ -48,6 +49,7 @@ add_executable(paipai-ai-assistant
     src/ui/plugin_dialog.h src/ui/plugin_dialog.cpp
     src/ui/clipboard_history.h src/ui/clipboard_history.cpp
     src/ui/theme.h src/ui/theme.cpp
+    src/ui/pi_setup_dialog.h src/ui/pi_setup_dialog.cpp
 )
 target_link_libraries(paipai-ai-assistant PRIVATE ada_core Qt6::Widgets Qt6::Svg)
 
@@ -77,7 +79,8 @@ add_executable(test_ui tests/test_ui.cpp
     assets/icons/icons.qrc
     src/ui/message_bubble.h src/ui/message_bubble.cpp
     src/ui/virtual_chat_view.h src/ui/virtual_chat_view.cpp
-    src/ui/theme.h src/ui/theme.cpp)
+    src/ui/theme.h src/ui/theme.cpp
+    src/ui/pi_setup_dialog.h src/ui/pi_setup_dialog.cpp)
 target_link_libraries(test_ui PRIVATE ada_core Qt6::Widgets Qt6::Svg)
 add_test(NAME test_ui COMMAND test_ui)
 set_tests_properties(test_ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
