@@ -79,7 +79,6 @@ public:
     void restartPi();
     void retranslateUi();
     void updateIcons();
-    void updateComposerStyle();
     bool addAttachment(const QString &path, QString *errorOut = nullptr);
     int attachmentCount() const { return static_cast<int>(m_attachments.size()); }
     QString conversationMarkdown() const;

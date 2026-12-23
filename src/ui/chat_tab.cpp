@@ -320,7 +320,6 @@ void ChatTab::buildUi()
 
     m_composer = new QPlainTextEdit(m_composerCard);
     m_composer->setObjectName(QStringLiteral("composerEdit"));
-    m_composer->setFrameShape(QFrame::NoFrame);
     m_composer->setPlaceholderText(T("输入消息…（Enter 发送，Shift+Enter 换行）", "Type a message… (Enter to send, Shift+Enter for newline)"));
     m_composer->setFixedHeight(74);
     m_composer->setAcceptDrops(false);
@@ -606,20 +605,8 @@ void ChatTab::rebuildAttachmentChips()
     m_attachBar->setVisible(!m_attachments.empty());
 }
 
-void ChatTab::updateComposerStyle()
-{
-    if (!m_composerCard)
-        return;
-    const ThemeColors &c = themeColors();
-    m_composerCard->setStyleSheet(QStringLiteral(
-        "QFrame#composerCard { background-color: %1; border: 1px solid %2; border-radius: 10px; }"
-        "QPlainTextEdit#composerEdit { background: transparent; border: none; }")
-        .arg(c.base.name(), c.border.name()));
-}
-
 void ChatTab::updateIcons()
 {
-    updateComposerStyle();
     auto setButtonIcon = [](QAbstractButton *btn, const QString &name, int iconSize = 16) {
         if (!btn)
             return;
