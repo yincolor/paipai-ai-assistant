@@ -122,7 +122,7 @@ jobs:
             libxkbcommon-x11-0 libxcb-cursor0 fonts-dejavu-core
       - name: Verify bundled Qt and smoke test on Debian 13
         run: |
-          APPIMAGE=$(ls dist/paipai-ai-assistant-*-x86_64.AppImage | head -1)
+          APPIMAGE=$(ls "$PWD"/dist/paipai-ai-assistant-*-x86_64.AppImage | head -1)
           chmod +x "$APPIMAGE"
           if dpkg -l | awk '$1=="ii" && $2 ~ /^(libqt6|qt6-)/ {print}' | grep -q .; then
             echo "unexpected system Qt packages installed:" >&2
