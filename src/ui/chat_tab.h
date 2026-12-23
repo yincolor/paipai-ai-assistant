@@ -21,6 +21,7 @@
 class QCheckBox;
 class QComboBox;
 class QDialog;
+class QFrame;
 class QHBoxLayout;
 class QLabel;
 class QLineEdit;
@@ -75,6 +76,7 @@ public:
     void restartPi();
     void retranslateUi();
     void updateIcons();
+    void updateComposerStyle();
     bool addAttachment(const QString &path, QString *errorOut = nullptr);
     int attachmentCount() const { return static_cast<int>(m_attachments.size()); }
     QString conversationMarkdown() const;
@@ -179,6 +181,7 @@ private:
     QWidget *m_loadingPage = nullptr;
     QLabel *m_loadingLabel = nullptr;
     QProgressBar *m_loadingProgress = nullptr;
+    QFrame *m_composerCard = nullptr;
     QPlainTextEdit *m_composer = nullptr;
     QWidget *m_attachBar = nullptr;
     QHBoxLayout *m_attachLayout = nullptr;

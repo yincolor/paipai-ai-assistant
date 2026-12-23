@@ -20,6 +20,7 @@
 #include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QDialog>
@@ -38,6 +39,7 @@
 #include <QPushButton>
 #include <QShortcut>
 #include <QSignalBlocker>
+#include <QSizePolicy>
 #include <QStandardPaths>
 #include <QTextCursor>
 #include <QTimer>
@@ -256,25 +258,6 @@ void ChatTab::buildUi()
     m_attachBar->hide();
     root->addWidget(m_attachBar);
 
-    auto *toolRow = new QHBoxLayout();
-    m_imageButton = new QPushButton(T("图片", "Image"), this);
-    m_fileButton = new QPushButton(T("文件", "File"), this);
-    m_pasteButton = new QPushButton(T("粘贴", "Paste"), this);
-    m_pasteButton->setToolTip(T("剪贴板历史", "Clipboard history"));
-    m_clearButton = new QPushButton(T("清空", "Clear"), this);
-    m_findButton = new QPushButton(T("查找", "Find"), this);
-    m_terminalButton = new QPushButton(T("打开终端", "Open terminal"), this);
-    m_terminalButton->setToolTip(T("在会话工作目录打开系统默认终端",
-                                   "Open the system default terminal in the session working directory"));
-    toolRow->addWidget(m_imageButton);
-    toolRow->addWidget(m_fileButton);
-    toolRow->addWidget(m_pasteButton);
-    toolRow->addWidget(m_clearButton);
-    toolRow->addWidget(m_findButton);
-    toolRow->addWidget(m_terminalButton);
-    toolRow->addStretch(1);
-    root->addLayout(toolRow);
-
     m_extensionWidgetBar = new QWidget(this);
     auto *extLayout = new QHBoxLayout(m_extensionWidgetBar);
     extLayout->setContentsMargins(4, 2, 4, 2);
@@ -286,24 +269,52 @@ void ChatTab::buildUi()
     m_extensionWidgetBar->hide();
     root->addWidget(m_extensionWidgetBar);
 
-    auto *composerRow = new QHBoxLayout();
-    m_composer = new QPlainTextEdit(this);
+    m_composerCard = new QFrame(this);
+    m_composerCard->setObjectName(QStringLiteral("composerCard"));
+    m_composerCard->setFrameShape(QFrame::NoFrame);
+    auto *composerLayout = new QVBoxLayout(m_composerCard);
+    composerLayout->setContentsMargins(10, 8, 10, 8);
+    composerLayout->setSpacing(6);
+
+    m_composer = new QPlainTextEdit(m_composerCard);
+    m_composer->setObjectName(QStringLiteral("composerEdit"));
+    m_composer->setFrameShape(QFrame::NoFrame);
     m_composer->setPlaceholderText(T("输入消息…（Enter 发送，Shift+Enter 换行）", "Type a message… (Enter to send, Shift+Enter for newline)"));
     m_composer->setFixedHeight(74);
     m_composer->setAcceptDrops(false);
     m_composer->viewport()->setAcceptDrops(false);
     m_composer->installEventFilter(this);
-    composerRow->addWidget(m_composer, 1);
-    auto *buttons = new QVBoxLayout();
-    m_sendButton = new QPushButton(T("发送", "Send"), this);
-    buttons->addWidget(m_sendButton);
-    m_followUpButton = new QPushButton(T("排队", "Follow up"), this);
+    composerLayout->addWidget(m_composer);
+
+    auto *toolRow = new QHBoxLayout();
+    toolRow->setContentsMargins(0, 0, 0, 0);
+    toolRow->setSpacing(4);
+    m_imageButton = new QPushButton(T("图片", "Image"), m_composerCard);
+    m_fileButton = new QPushButton(T("文件", "File"), m_composerCard);
+    m_pasteButton = new QPushButton(T("粘贴", "Paste"), m_composerCard);
+    m_pasteButton->setToolTip(T("剪贴板历史", "Clipboard history"));
+    m_clearButton = new QPushButton(T("清空", "Clear"), m_composerCard);
+    m_findButton = new QPushButton(T("查找", "Find"), m_composerCard);
+    m_terminalButton = new QPushButton(T("打开终端", "Open terminal"), m_composerCard);
+    m_terminalButton->setToolTip(T("在会话工作目录打开系统默认终端",
+                                   "Open the system default terminal in the session working directory"));
+    toolRow->addWidget(m_imageButton);
+    toolRow->addWidget(m_fileButton);
+    toolRow->addWidget(m_pasteButton);
+    toolRow->addWidget(m_clearButton);
+    toolRow->addWidget(m_findButton);
+    toolRow->addWidget(m_terminalButton);
+    toolRow->addStretch(1);
+    m_followUpButton = new QPushButton(T("排队", "Follow up"), m_composerCard);
     m_followUpButton->setToolTip(T("在当前任务结束后再发送（Follow up）", "Queue to send after the current run finishes (Follow up)"));
     m_followUpButton->hide();
-    buttons->addWidget(m_followUpButton);
-    buttons->addStretch(1);
-    composerRow->addLayout(buttons);
-    root->addLayout(composerRow);
+    toolRow->addWidget(m_followUpButton);
+    m_sendButton = new QPushButton(T("发送", "Send"), m_composerCard);
+    m_sendButton->setMinimumWidth(76);
+    m_sendButton->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    toolRow->addWidget(m_sendButton);
+    composerLayout->addLayout(toolRow);
+    root->addWidget(m_composerCard);
 
     connect(m_terminalButton, &QPushButton::clicked, this, &ChatTab::openTerminal);
     connect(m_sendButton, &QPushButton::clicked, this, &ChatTab::onSendClicked);
@@ -526,8 +537,20 @@ void ChatTab::rebuildAttachmentChips()
     m_attachBar->setVisible(!m_attachments.empty());
 }
 
+void ChatTab::updateComposerStyle()
+{
+    if (!m_composerCard)
+        return;
+    const ThemeColors &c = themeColors();
+    m_composerCard->setStyleSheet(QStringLiteral(
+        "QFrame#composerCard { background-color: %1; border: 1px solid %2; border-radius: 10px; }"
+        "QPlainTextEdit#composerEdit { background: transparent; border: none; }")
+        .arg(c.base.name(), c.border.name()));
+}
+
 void ChatTab::updateIcons()
 {
+    updateComposerStyle();
     auto setButtonIcon = [](QPushButton *btn, const QString &name) {
         if (!btn)
             return;
