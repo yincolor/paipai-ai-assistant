@@ -5,6 +5,7 @@
 
 #include <QMainWindow>
 #include <QPointer>
+#include <QThreadPool>
 #include <QVector>
 
 class QAction;
@@ -54,6 +55,8 @@ private:
     void updateThemeUi();
     void updateIcons();
     void reloadSessions();
+    void scheduleReloadSessions();
+    void onScanFinished(quint64 generation, QVector<SessionInfo> sessions);
     void applyFilter();
     void saveConfig();
     void scheduleSaveConfig();
@@ -104,13 +107,17 @@ private:
     QAction *m_settingsAct = nullptr;
     QAction *m_shortcutsAct = nullptr;
     QAction *m_pluginsAct = nullptr;
-    QAction *m_findAct = nullptr;
     QAction *m_zoomInAct = nullptr;
     QAction *m_zoomOutAct = nullptr;
     QAction *m_zoomResetAct = nullptr;
     QTabWidget *m_tabs = nullptr;
     QLabel *m_placeholder = nullptr;
     QTimer *m_saveTimer = nullptr;
+    QTimer *m_reloadTimer = nullptr;
+    QThreadPool m_scanPool;
+    quint64 m_scanGeneration = 0;
+    bool m_scanRunning = false;
+    bool m_scanQueued = false;
     QPointer<PluginDialog> m_pluginDialog;
     ClipboardHistory *m_clipHistory = nullptr;
 };

@@ -7,7 +7,6 @@
 #include "ui/theme.h"
 
 #include <QApplication>
-#include <QFont>
 #include <QMessageBox>
 
 int main(int argc, char **argv)
@@ -24,10 +23,7 @@ int main(int argc, char **argv)
     ada::applyTheme(cfg.theme);
     ada::installAppIcon(&app);
 
-    QFont font = app.font();
-    if (cfg.fontSize >= 8 && cfg.fontSize <= 32)
-        font.setPointSize(cfg.fontSize);
-    app.setFont(font);
+    ada::applyAppFont(cfg.fontSize);
 
     QString piCommand;
     QString piError;

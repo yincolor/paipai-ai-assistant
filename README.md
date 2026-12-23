@@ -78,7 +78,7 @@
 - **字体缩放与快捷键**：`Ctrl+=` / `Ctrl+-` / `Ctrl+0`，菜单“设置→快捷键说明”查看全部快捷键。
 
 ### 配置
-- 当前版本：**v2.2.0**。
+- 当前版本：**v2.2.1**。
 - 配置文件：`~/.config/paipai-ai-assistant/config.ini`（兼容旧 GTK 格式 `[general]`/`[General]`）。
 - 支持 `font_size`、`window_width`、`window_height`、`pi_command`、`cwd`、`language`、
   `splitter_sizes`、`model_provider`、`model_id`、`thinking_level`、
@@ -170,7 +170,7 @@ tests/
   fake_pi.py            测试用模拟 pi RPC 进程
 packaging/              桌面文件、图标、deb/rpm/tgz/AppImage 打包脚本
 .github/workflows/      CI 与 Release 工作流
-third_party/            md4c、cJSON
+third_party/            md4c、simdjson
 ```
 
 ## 已知限制

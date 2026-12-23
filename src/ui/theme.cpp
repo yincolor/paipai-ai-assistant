@@ -4,6 +4,8 @@
 
 #include <QApplication>
 #include <QFile>
+#include <QFontDatabase>
+#include <QFontInfo>
 #include <QHash>
 #include <QPalette>
 #include <QStyle>
@@ -179,6 +181,51 @@ bool applyTheme(const QString &code)
     g_iconCache.clear();
     emit themeManager().themeChanged();
     return dark;
+}
+
+QStringList appFontFamilies()
+{
+    QFont base = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
+    if (base.family().isEmpty())
+        base = QApplication::font();
+
+    QStringList families;
+    const QString systemFamily = QFontInfo(base).family();
+    if (!systemFamily.isEmpty())
+        families.append(systemFamily);
+
+    static const QStringList preferred = {
+        QStringLiteral("Source Han Sans CN"),
+        QStringLiteral("Source Han Sans SC"),
+        QStringLiteral("Noto Sans CJK SC"),
+        QStringLiteral("Noto Sans SC"),
+        QStringLiteral("Microsoft YaHei"),
+        QStringLiteral("PingFang SC"),
+        QStringLiteral("WenQuanYi Micro Hei"),
+    };
+    const QStringList installed = QFontDatabase::families();
+    for (const QString &name : preferred) {
+        if (installed.contains(name) && !families.contains(name))
+            families.append(name);
+    }
+    return families;
+}
+
+QFont makeAppFont(int pointSize)
+{
+    QFont font = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
+    if (font.family().isEmpty())
+        font = QApplication::font();
+    const QStringList families = appFontFamilies();
+    if (!families.isEmpty())
+        font.setFamilies(families);
+    font.setPointSize(qBound(8, pointSize, 32));
+    return font;
+}
+
+void applyAppFont(int pointSize)
+{
+    QApplication::setFont(makeAppFont(pointSize));
 }
 
 QIcon themeIcon(const QString &name)

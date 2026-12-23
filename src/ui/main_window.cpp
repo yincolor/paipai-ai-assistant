@@ -21,7 +21,6 @@
 #include <QFileDialog>
 #include <QDir>
 #include <QFile>
-#include <QFont>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -32,6 +31,8 @@
 #include <QMenuBar>
 #include <QAction>
 #include <QMessageBox>
+#include <QMetaObject>
+#include <QRunnable>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -45,6 +46,8 @@
 #include <QUrl>
 #include <QToolButton>
 #include <QVBoxLayout>
+
+#include <functional>
 
 namespace ada {
 
@@ -60,6 +63,11 @@ MainWindow::MainWindow(const AppConfig &config, QWidget *parent)
     m_saveTimer->setSingleShot(true);
     m_saveTimer->setInterval(300);
     connect(m_saveTimer, &QTimer::timeout, this, &MainWindow::saveConfig);
+    m_reloadTimer = new QTimer(this);
+    m_reloadTimer->setSingleShot(true);
+    m_reloadTimer->setInterval(300);
+    connect(m_reloadTimer, &QTimer::timeout, this, &MainWindow::reloadSessions);
+    m_scanPool.setMaxThreadCount(1);
     buildUi();
     updateThemeUi();
     connect(&themeManager(), &ThemeManager::themeChanged, this, [this]() { updateThemeUi(); });
@@ -68,6 +76,8 @@ MainWindow::MainWindow(const AppConfig &config, QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+    m_scanPool.clear();
+    m_scanPool.waitForDone();
 }
 
 void MainWindow::buildUi()
@@ -154,8 +164,6 @@ void MainWindow::buildUi()
     // Session actions live in the sidebar context menu; keep current-tab export/copy
     // actions under View instead of a separate top-level Session menu.
     m_viewMenu = menuBar()->addMenu(T("视图", "View"));
-    m_findAct = m_viewMenu->addAction(T("在当前会话中查找", "Find in current session"));
-    m_viewMenu->addSeparator();
     m_zoomInAct = m_viewMenu->addAction(T("增大字体", "Increase font size"));
     m_zoomOutAct = m_viewMenu->addAction(T("减小字体", "Decrease font size"));
     m_zoomResetAct = m_viewMenu->addAction(T("重置字体大小", "Reset font size"));
@@ -185,10 +193,6 @@ void MainWindow::buildUi()
         m_langZhAct->setChecked(true);
     else
         m_langEnAct->setChecked(true);
-    connect(m_findAct, &QAction::triggered, this, [this]() {
-        if (ChatTab *tab = currentTab())
-            tab->openFindBar();
-    });
     connect(m_zoomInAct, &QAction::triggered, this, [this]() { adjustFontSize(1); });
     connect(m_zoomOutAct, &QAction::triggered, this, [this]() { adjustFontSize(-1); });
     connect(m_zoomResetAct, &QAction::triggered, this, [this]() { applyFontSize(12); saveConfig(); });
@@ -267,8 +271,6 @@ void MainWindow::updateIcons()
         m_refreshBtn->setIcon(themeIcon(QStringLiteral("refresh")));
         m_refreshBtn->setIconSize(QSize(18, 18));
     }
-    if (m_findAct)
-        m_findAct->setIcon(themeIcon(QStringLiteral("search")));
     if (m_settingsAct)
         m_settingsAct->setIcon(themeIcon(QStringLiteral("settings")));
     if (m_shortcutsAct)
@@ -314,8 +316,6 @@ void MainWindow::retranslateUi()
         m_langMenu->setTitle(T("语言", "Language"));
     if (m_viewMenu) {
         m_viewMenu->setTitle(T("视图", "View"));
-        if (m_findAct)
-            m_findAct->setText(T("在当前会话中查找", "Find in current session"));
         if (m_zoomInAct)
             m_zoomInAct->setText(T("增大字体", "Increase font size"));
         if (m_zoomOutAct)
@@ -375,8 +375,50 @@ void MainWindow::retranslateUi()
 
 void MainWindow::reloadSessions()
 {
+    if (m_scanRunning) {
+        m_scanQueued = true;
+        return;
+    }
+    m_scanRunning = true;
+    const quint64 generation = ++m_scanGeneration;
+    const QString rootDir = m_config.effectiveSessionDir();
+    QPointer<MainWindow> self(this);
+    class ScanRunnable : public QRunnable {
+    public:
+        explicit ScanRunnable(std::function<void()> fn)
+            : m_fn(std::move(fn)) {}
+        void run() override { m_fn(); }
+    private:
+        std::function<void()> m_fn;
+    };
+    m_scanPool.start(new ScanRunnable([self, rootDir, generation]() {
+        QVector<SessionInfo> sessions = SessionStore::scan(rootDir);
+        if (!self)
+            return;
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, generation, sessions = std::move(sessions)]() mutable {
+                if (!self)
+                    return;
+                self->onScanFinished(generation, std::move(sessions));
+            },
+            Qt::QueuedConnection);
+    }));
+}
+
+void MainWindow::scheduleReloadSessions()
+{
+    if (m_reloadTimer)
+        m_reloadTimer->start();
+}
+
+void MainWindow::onScanFinished(quint64 generation, QVector<SessionInfo> sessions)
+{
+    if (generation != m_scanGeneration)
+        return;
+    m_scanRunning = false;
     const QString selected = selectedSessionPath();
-    m_sessions = SessionStore::scan(m_config.effectiveSessionDir());
+    m_sessions = std::move(sessions);
     sortSessions();
     applyFilter();
     if (!selected.isEmpty()) {
@@ -387,6 +429,10 @@ void MainWindow::reloadSessions()
                 break;
             }
         }
+    }
+    if (m_scanQueued) {
+        m_scanQueued = false;
+        reloadSessions();
     }
 }
 
@@ -485,7 +531,7 @@ ChatTab *MainWindow::openSession(const QString &path)
         return existing;
     }
     SessionInfo info;
-    const bool parsed = SessionStore::parseFile(path, &info);
+    const bool parsed = SessionStore::parseFileCached(path, &info);
     if (parsed && !info.cwd.isEmpty() && !QDir(info.cwd).exists()) {
         showMissingCwdDialog(path, info);
         return nullptr;
@@ -652,7 +698,7 @@ void MainWindow::addTab(ChatTab *tab)
             saveConfig();
             statusBar()->showMessage(T("派生会话已创建，原会话已删除", "Derived session created; original session deleted"), 4000);
         }
-        QTimer::singleShot(300, this, &MainWindow::reloadSessions);
+        scheduleReloadSessions();
     });
     connect(tab, &ChatTab::titleChanged, this, [this, tab](const QString &title) {
         const int i = m_tabs->indexOf(tab);
@@ -673,7 +719,7 @@ void MainWindow::addTab(ChatTab *tab)
         }
     });
     connect(tab, &ChatTab::sessionPathChanged, this, [this](const QString &) {
-        QTimer::singleShot(300, this, &MainWindow::reloadSessions);
+        scheduleReloadSessions();
         saveConfig();
     });
     connect(tab, &ChatTab::notifyMessage, this, [this](const QString &msg, const QString &) {
@@ -688,7 +734,7 @@ void MainWindow::addTab(ChatTab *tab)
         openForkSession(sourcePath, dir, false);
     });
     connect(tab, &ChatTab::sessionRenamed, this, [this](const QString &, const QString &) {
-        QTimer::singleShot(300, this, &MainWindow::reloadSessions);
+        scheduleReloadSessions();
     });
     connect(tab, &ChatTab::exportMarkdownRequested, this, &MainWindow::exportCurrentMarkdown);
     connect(tab, &ChatTab::copyMarkdownRequested, this, &MainWindow::copyCurrentMarkdown);
@@ -784,7 +830,7 @@ void MainWindow::openSessionDir(const QString &path)
 {
     SessionInfo info;
     QString dirPath;
-    if (SessionStore::parseFile(path, &info) && !info.cwd.isEmpty())
+    if (SessionStore::parseFileCached(path, &info) && !info.cwd.isEmpty())
         dirPath = info.cwd;
     if (dirPath.isEmpty() || !QDir(dirPath).exists())
         dirPath = QFileInfo(path).absolutePath();
@@ -799,7 +845,7 @@ void MainWindow::renameSession(const QString &path)
         return;
     }
     SessionInfo info;
-    SessionStore::parseFile(path, &info);
+    SessionStore::parseFileCached(path, &info);
     bool ok = false;
     const QString current = info.name.isEmpty() ? info.displayName() : info.name;
     const QString name = QInputDialog::getText(this, T("重命名会话", "Rename session"),
@@ -953,9 +999,7 @@ void MainWindow::applyFontSize(int size)
 {
     size = qBound(8, size, 32);
     m_config.fontSize = size;
-    QFont font = QApplication::font();
-    font.setPointSize(size);
-    QApplication::setFont(font);
+    ada::applyAppFont(size);
     if (m_tabs) {
         for (int i = 0; i < m_tabs->count(); ++i) {
             if (ChatTab *tab = qobject_cast<ChatTab *>(m_tabs->widget(i))) {

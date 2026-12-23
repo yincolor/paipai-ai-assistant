@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(paipai-ai-assistant VERSION 2.2.0 LANGUAGES C CXX)
+project(paipai-ai-assistant VERSION 2.2.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,7 +18,7 @@ find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Svg)
 add_library(ada_core STATIC
     third_party/md4c/md4c.c
     third_party/md4c/entity.c
-    third_party/cJSON/cJSON.c
+    third_party/simdjson/simdjson.cpp
     src/core/util.h
     src/core/config.h src/core/config.cpp
     src/core/i18n.h src/core/i18n.cpp
@@ -31,7 +31,8 @@ add_library(ada_core STATIC
     src/core/session_history.h src/core/session_history.cpp
     src/core/chat_model.h src/core/chat_model.cpp
 )
-target_include_directories(ada_core PUBLIC src third_party/md4c third_party/cJSON)
+target_include_directories(ada_core PUBLIC src third_party/md4c)
+target_include_directories(ada_core PRIVATE third_party/simdjson)
 target_compile_options(ada_core PRIVATE -w)
 target_compile_options(ada_core PRIVATE $<$<COMPILE_LANGUAGE:C>:-std=c11>)
 target_link_libraries(ada_core PUBLIC Qt6::Core Qt6::Gui)

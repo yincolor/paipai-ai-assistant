@@ -453,6 +453,96 @@ int main(int argc, char **argv)
         CHECK(!sawB);
     }
 
+    // Session metadata cache invalidation, scan refresh, and edge-case lines.
+    {
+        ada::SessionStore::clearCache();
+        QTemporaryDir cacheRoot;
+        CHECK(cacheRoot.isValid());
+        const QString cachePath = cacheRoot.filePath(QStringLiteral("--tmp--/cache.jsonl"));
+        CHECK(QDir().mkpath(QFileInfo(cachePath).absolutePath()));
+        {
+            QFile cf(cachePath);
+            CHECK(cf.open(QIODevice::WriteOnly));
+            cf.write("{\"type\":\"session\",\"id\":\"cache-1\",\"cwd\":\"/tmp\"}\n"
+                     "{\"type\":\"message\",\"id\":\"u1\",\"message\":{\"role\":\"user\",\"content\":\"first\"}}\n");
+        }
+        ada::SessionInfo cached;
+        CHECK(ada::SessionStore::parseFileCached(cachePath, &cached));
+        CHECK(cached.id == QStringLiteral("cache-1"));
+        CHECK(cached.preview == QStringLiteral("first"));
+        {
+            QFile cf(cachePath);
+            CHECK(cf.open(QIODevice::Append));
+            cf.write("{\"type\":\"session_info\",\"name\":\"updated\"}\n");
+        }
+        ada::SessionInfo updated;
+        CHECK(ada::SessionStore::parseFileCached(cachePath, &updated));
+        CHECK(updated.name == QStringLiteral("updated"));
+
+        auto scanned = ada::SessionStore::scan(cacheRoot.path());
+        CHECK(scanned.size() == 1);
+        CHECK(scanned.at(0).name == QStringLiteral("updated"));
+        ada::SessionInfo removeInfo;
+        removeInfo.path = cachePath;
+        CHECK(ada::SessionStore::remove(removeInfo));
+        ada::SessionInfo gone;
+        CHECK(!ada::SessionStore::parseFileCached(cachePath, &gone));
+        CHECK(ada::SessionStore::scan(cacheRoot.path()).isEmpty());
+
+        const QString edgePath = cacheRoot.filePath(QStringLiteral("--tmp--/edge.jsonl"));
+        {
+            QFile ef(edgePath);
+            CHECK(ef.open(QIODevice::WriteOnly));
+            QByteArray edgeData;
+            edgeData += "{\"type\":\"session\",\"id\":\"edge-1\",\"cwd\":\"/tmp/edge\"}\r\n";
+            edgeData += "not-json\r\n";
+            edgeData += "{\"type\":\"message\",\"id\":\"u1\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"image\"},{\"type\":\"text\",\"text\":\"  Hello\\n\\t世界  \"}]}}\r\n";
+            edgeData += "{\"type\":\"session_info\",\"id\":\"s1\",\"name\":\"名称\"}\r\n";
+            edgeData += "{\"type\":\"session_info\",\"id\":\"s2\",\"name\":\"\"}\r\n";
+            edgeData += "{\"type\":\"message\",\"id\":\"a1\",\"message\":{\"role\":\"assistant\",\"content\":[]}}\r\n";
+            edgeData += "{\"type\":\"model_change\",\"id\":\"m1\",\"modelId\":\"m2\"}";
+            CHECK(ef.write(edgeData) == edgeData.size());
+        }
+        ada::SessionInfo edge;
+        CHECK(ada::SessionStore::parseFile(edgePath, &edge));
+        CHECK(edge.id == QStringLiteral("edge-1"));
+        CHECK(edge.cwd == QStringLiteral("/tmp/edge"));
+        CHECK(edge.name == QStringLiteral("名称"));
+        CHECK(edge.model == QStringLiteral("m2"));
+        CHECK(edge.messageCount == 2);
+        CHECK(edge.preview == QStringLiteral("[图片] Hello 世界"));
+
+        const QString noSession = cacheRoot.filePath(QStringLiteral("--tmp--/nosession.jsonl"));
+        {
+            QFile nf(noSession);
+            CHECK(nf.open(QIODevice::WriteOnly));
+            nf.write("{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n");
+        }
+        ada::SessionInfo dummy;
+        CHECK(!ada::SessionStore::parseFile(noSession, &dummy));
+
+        // A line spanning the 4MB chunk boundary must still parse as one line.
+        const QString bigPath = cacheRoot.filePath(QStringLiteral("--tmp--/big.jsonl"));
+        {
+            QFile bf(bigPath);
+            CHECK(bf.open(QIODevice::WriteOnly));
+            QByteArray data;
+            data += "{\"type\":\"session\",\"id\":\"big-1\",\"cwd\":\"/tmp\"}\n";
+            data += "{\"type\":\"message\",\"id\":\"u1\",\"message\":{\"role\":\"user\",\"content\":\"";
+            data += QByteArray(4 * 1024 * 1024 + 64, 'a');
+            data += "\"}}\n";
+            CHECK(bf.write(data) == data.size());
+        }
+        ada::SessionInfo big;
+        CHECK(ada::SessionStore::parseFile(bigPath, &big));
+        CHECK(big.id == QStringLiteral("big-1"));
+        CHECK(big.messageCount == 1);
+        CHECK(big.preview.size() == 121);
+        CHECK(big.preview.startsWith(QStringLiteral("aaa")));
+        CHECK(big.preview.endsWith(QStringLiteral("…")));
+        ada::SessionStore::clearCache();
+    }
+
     // ChatList mutations
     ada::ChatList list;
     auto m1 = std::make_shared<ada::ChatMessage>();

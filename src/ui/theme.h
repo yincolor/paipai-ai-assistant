@@ -1,10 +1,12 @@
 #pragma once
 
 #include <QColor>
+#include <QFont>
 #include <QIcon>
 #include <QObject>
 #include <QPalette>
 #include <QString>
+#include <QStringList>
 
 namespace ada {
 
@@ -47,6 +49,12 @@ bool applyTheme(const QString &code);
 
 QIcon themeIcon(const QString &name);
 void clearThemeIconCache();
+
+// Application font: system UI family first, then installed CJK-capable
+// fallbacks in a stable preference order. Point size is clamped to 8..32.
+QStringList appFontFamilies();
+QFont makeAppFont(int pointSize);
+void applyAppFont(int pointSize);
 
 class ThemeManager : public QObject {
     Q_OBJECT

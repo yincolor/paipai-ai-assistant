@@ -23,7 +23,11 @@ class SessionStore {
 public:
     static QString defaultDir();
     static QVector<SessionInfo> scan(const QString &rootDir);
+    // Uncached parse with the original semantics; useful for tests/force refreshes.
     static bool parseFile(const QString &path, SessionInfo *out);
+    // Parse using an in-memory cache keyed by absolute path + size + mtime.
+    static bool parseFileCached(const QString &path, SessionInfo *out);
+    static void clearCache();
     static bool remove(const SessionInfo &info);
 };
 

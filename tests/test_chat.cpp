@@ -784,7 +784,7 @@ int main(int argc, char **argv)
         QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
         QListWidget *list = mw.findChild<QListWidget *>();
         CHECK(list != nullptr);
-        CHECK(list->count() > 0);
+        CHECK(waitFor([&]() { return list->count() > 0; }, 2000));
         QListWidgetItem *target = nullptr;
         for (int i = 0; i < list->count(); ++i) {
             QListWidgetItem *it = list->item(i);
@@ -865,6 +865,7 @@ int main(int argc, char **argv)
         bool foundPluginAction = false;
         bool foundViewMenu = false;
         bool foundSettingsMenu = false;
+        bool foundFindInView = false;
         for (QAction *a : mw.menuBar()->actions()) {
             const QString t = a->text();
             if (t == QStringLiteral("会话") || t == QStringLiteral("Session"))
@@ -877,6 +878,9 @@ int main(int argc, char **argv)
                     for (QAction *sub : menu->actions()) {
                         if (sub->menu() && sub->text().contains(QStringLiteral("语言")))
                             foundLanguageSub = true;
+                        if (sub->text().contains(QStringLiteral("查找")) ||
+                            sub->text().contains(QStringLiteral("Find in")))
+                            foundFindInView = true;
                     }
                 }
                 if (t.contains(QStringLiteral("设置"))) {
@@ -889,6 +893,7 @@ int main(int argc, char **argv)
             }
         }
         CHECK(foundViewMenu);
+        CHECK(!foundFindInView);
         CHECK(foundSettingsMenu);
         CHECK(foundLanguageSub);
         CHECK(!foundLanguageTop);

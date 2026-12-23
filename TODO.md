@@ -88,3 +88,4 @@
 ## 待办（未开始）
 
 - [-] 校验 Markdown 外链协议：仅允许 `http`/`https`/`mailto`，忽略 `file://` 等其它协议，避免外部链接被系统直接打开。
+- [-] 优化会话分支解析：`SessionHistory::branches()` / `branchItems()` 目前每次都会整文件解析为 `QHash<QString, QJsonObject>`；后续改为轻量索引/缓存，减少大文件打开分支对话框和切换分支时的重复解析。

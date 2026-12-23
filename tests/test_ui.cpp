@@ -13,6 +13,8 @@
 #include <QRadioButton>
 #include <QToolButton>
 #include <QFile>
+#include <QFontDatabase>
+#include <QFontInfo>
 #include <QLabel>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -60,6 +62,28 @@ int main(int argc, char **argv)
             CHECK(!ada::themeIcon(name).isNull());
         CHECK(!ada::applyTheme(QStringLiteral("light")));
         CHECK(!ada::isDarkTheme());
+    }
+
+    // Centralized app font: system family first, installed CJK fallbacks,
+    // point-size clamping, and zoom preserves the family list.
+    {
+        const QFont originalFont = QApplication::font();
+        const QString systemFamily =
+            QFontInfo(QFontDatabase::systemFont(QFontDatabase::GeneralFont)).family();
+        const QFont font = ada::makeAppFont(16);
+        CHECK(font.pointSize() == 16);
+        CHECK(!font.families().isEmpty());
+        if (!systemFamily.isEmpty())
+            CHECK(font.families().first() == systemFamily);
+        CHECK(ada::makeAppFont(99).pointSize() == 32);
+        CHECK(ada::makeAppFont(1).pointSize() == 8);
+        ada::applyAppFont(14);
+        const QStringList familiesBefore = QApplication::font().families();
+        CHECK(QApplication::font().pointSize() == 14);
+        ada::applyAppFont(18);
+        CHECK(QApplication::font().families() == familiesBefore);
+        CHECK(QApplication::font().pointSize() == 18);
+        QApplication::setFont(originalFont);
     }
 
     // Pi setup dialog: candidates become an exclusive radio group, and an

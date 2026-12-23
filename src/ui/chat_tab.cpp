@@ -898,7 +898,7 @@ void ChatTab::refreshTitle()
         title = m_initialTitle;
     if (title.isEmpty() && !m_sessionPath.isEmpty()) {
         SessionInfo info;
-        if (SessionStore::parseFile(m_sessionPath, &info))
+        if (SessionStore::parseFileCached(m_sessionPath, &info))
             title = info.displayName();
     }
     if (title.isEmpty()) {
