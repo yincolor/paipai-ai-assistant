@@ -18,6 +18,7 @@ class QPushButton;
 class QSplitter;
 class QTabWidget;
 class QTimer;
+class QToolButton;
 
 namespace ada {
 
@@ -86,8 +87,8 @@ private:
     AppConfig m_config;
     QVector<SessionInfo> m_sessions;
     QLineEdit *m_search = nullptr;
-    QPushButton *m_newBtn = nullptr;
-    QPushButton *m_refreshBtn = nullptr;
+    QToolButton *m_newBtn = nullptr;
+    QToolButton *m_refreshBtn = nullptr;
     QListWidget *m_list = nullptr;
     QComboBox *m_sortCombo = nullptr;
     QSplitter *m_splitter = nullptr;

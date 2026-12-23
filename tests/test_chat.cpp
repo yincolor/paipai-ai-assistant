@@ -726,18 +726,32 @@ int main(int argc, char **argv)
         mw.setLanguage(QStringLiteral("zh"));
         CHECK(search->placeholderText() == QStringLiteral("搜索会话…"));
         CHECK(mw.windowTitle().contains(QStringLiteral("派派AI助手")));
-        // Regression: initial sidebar New/Refresh icons must be present before any theme switch.
+        // Sidebar: New/Refresh are icon-only buttons sharing a row with the sort combo;
+        // the search field sits below that row and above the session list.
         {
-            bool newIcon = false;
-            bool refreshIcon = false;
-            for (QPushButton *b : mw.findChildren<QPushButton *>()) {
-                if (b->text().contains(QStringLiteral("新建")))
-                    newIcon = !b->icon().isNull();
-                if (b->text().contains(QStringLiteral("刷新")))
-                    refreshIcon = !b->icon().isNull();
-            }
-            CHECK(newIcon);
-            CHECK(refreshIcon);
+            QToolButton *newBtn = mw.findChild<QToolButton *>(QStringLiteral("newSessionButton"));
+            QToolButton *refreshBtn = mw.findChild<QToolButton *>(QStringLiteral("refreshSessionsButton"));
+            QComboBox *sortCombo = mw.findChild<QComboBox *>(QStringLiteral("sessionSortCombo"));
+            QLineEdit *searchEdit = mw.findChild<QLineEdit *>(QStringLiteral("sessionSearchEdit"));
+            QListWidget *sessionList = mw.findChild<QListWidget *>();
+            CHECK(newBtn != nullptr);
+            CHECK(refreshBtn != nullptr);
+            CHECK(sortCombo != nullptr);
+            CHECK(searchEdit != nullptr);
+            CHECK(sessionList != nullptr);
+            CHECK(!newBtn->icon().isNull());
+            CHECK(!refreshBtn->icon().isNull());
+            CHECK(newBtn->text().isEmpty());
+            CHECK(refreshBtn->text().isEmpty());
+            const QRect newRect(newBtn->mapTo(&mw, QPoint(0, 0)), newBtn->size());
+            const QRect refreshRect(refreshBtn->mapTo(&mw, QPoint(0, 0)), refreshBtn->size());
+            const QRect sortRect(sortCombo->mapTo(&mw, QPoint(0, 0)), sortCombo->size());
+            const QRect searchRect(searchEdit->mapTo(&mw, QPoint(0, 0)), searchEdit->size());
+            const QRect listRect(sessionList->mapTo(&mw, QPoint(0, 0)), sessionList->size());
+            CHECK(newRect.top() == refreshRect.top());
+            CHECK(newRect.top() == sortRect.top());
+            CHECK(searchRect.top() >= newRect.bottom());
+            CHECK(listRect.top() >= searchRect.bottom());
         }
         // Language is a submenu of View; Plugins moved into Settings.
         bool foundSessionTop = false;

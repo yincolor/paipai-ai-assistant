@@ -77,25 +77,43 @@ void MainWindow::buildUi()
     sideLayout->setContentsMargins(4, 4, 4, 4);
     sideLayout->setSpacing(4);
 
-    m_search = new QLineEdit(sidebar);
-    m_search->setPlaceholderText(T("搜索会话…", "Search sessions…"));
-    m_search->setClearButtonEnabled(true);
-    m_searchAction = m_search->addAction(themeIcon(QStringLiteral("search")), QLineEdit::LeadingPosition);
-    sideLayout->addWidget(m_search);
+    auto *sidebarRow = new QHBoxLayout();
+    sidebarRow->setContentsMargins(0, 0, 0, 0);
+    sidebarRow->setSpacing(4);
+    auto makeSidebarToolButton = [sidebar](const QString &name, const QString &tip) {
+        auto *btn = new QToolButton(sidebar);
+        btn->setObjectName(name);
+        btn->setAutoRaise(true);
+        btn->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        btn->setIconSize(QSize(18, 18));
+        btn->setFixedSize(30, 30);
+        btn->setToolTip(tip);
+        btn->setAccessibleName(tip);
+        btn->setAccessibleDescription(tip);
+        return btn;
+    };
+    m_newBtn = makeSidebarToolButton(QStringLiteral("newSessionButton"),
+                                     T("新建会话", "New session"));
+    m_refreshBtn = makeSidebarToolButton(QStringLiteral("refreshSessionsButton"),
+                                         T("刷新会话列表", "Refresh session list"));
+    sidebarRow->addWidget(m_newBtn);
+    sidebarRow->addWidget(m_refreshBtn);
 
     m_sortCombo = new QComboBox(sidebar);
+    m_sortCombo->setObjectName(QStringLiteral("sessionSortCombo"));
     m_sortCombo->addItem(T("最近活动", "Recent activity"), QStringLiteral("recent"));
     m_sortCombo->addItem(T("最近打开", "Recently opened"), QStringLiteral("opened"));
     m_sortCombo->addItem(T("按名称", "Name"), QStringLiteral("name"));
     m_sortCombo->setCurrentIndex(qMax(0, m_sortCombo->findData(m_config.sessionSort)));
-    sideLayout->addWidget(m_sortCombo);
+    sidebarRow->addWidget(m_sortCombo, 1);
+    sideLayout->addLayout(sidebarRow);
 
-    auto *btnRow = new QHBoxLayout();
-    m_newBtn = new QPushButton(T("新建", "New"), sidebar);
-    m_refreshBtn = new QPushButton(T("刷新", "Refresh"), sidebar);
-    btnRow->addWidget(m_newBtn);
-    btnRow->addWidget(m_refreshBtn);
-    sideLayout->addLayout(btnRow);
+    m_search = new QLineEdit(sidebar);
+    m_search->setObjectName(QStringLiteral("sessionSearchEdit"));
+    m_search->setPlaceholderText(T("搜索会话…", "Search sessions…"));
+    m_search->setClearButtonEnabled(true);
+    m_searchAction = m_search->addAction(themeIcon(QStringLiteral("search")), QLineEdit::LeadingPosition);
+    sideLayout->addWidget(m_search);
 
     m_list = new QListWidget(sidebar);
     m_list->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -246,11 +264,11 @@ void MainWindow::updateIcons()
         m_searchAction->setIcon(themeIcon(QStringLiteral("search")));
     if (m_newBtn) {
         m_newBtn->setIcon(themeIcon(QStringLiteral("new-session")));
-        m_newBtn->setIconSize(QSize(16, 16));
+        m_newBtn->setIconSize(QSize(18, 18));
     }
     if (m_refreshBtn) {
         m_refreshBtn->setIcon(themeIcon(QStringLiteral("refresh")));
-        m_refreshBtn->setIconSize(QSize(16, 16));
+        m_refreshBtn->setIconSize(QSize(18, 18));
     }
     if (m_findAct)
         m_findAct->setIcon(themeIcon(QStringLiteral("search")));
@@ -273,10 +291,18 @@ void MainWindow::retranslateUi()
     setWindowTitle(T("派派AI助手", "Paipai AI Assistant"));
     if (m_search)
         m_search->setPlaceholderText(T("搜索会话…", "Search sessions…"));
-    if (m_newBtn)
-        m_newBtn->setText(T("新建", "New"));
-    if (m_refreshBtn)
-        m_refreshBtn->setText(T("刷新", "Refresh"));
+    if (m_newBtn) {
+        const QString tip = T("新建会话", "New session");
+        m_newBtn->setToolTip(tip);
+        m_newBtn->setAccessibleName(tip);
+        m_newBtn->setAccessibleDescription(tip);
+    }
+    if (m_refreshBtn) {
+        const QString tip = T("刷新会话列表", "Refresh session list");
+        m_refreshBtn->setToolTip(tip);
+        m_refreshBtn->setAccessibleName(tip);
+        m_refreshBtn->setAccessibleDescription(tip);
+    }
     if (m_placeholder)
         m_placeholder->setText(T("选择或新建一个会话", "Select or create a session"));
     if (m_sortCombo) {
@@ -666,7 +692,17 @@ void MainWindow::addTab(ChatTab *tab)
 
 void MainWindow::onNewSession()
 {
-    auto *tab = new ChatTab(m_config, QString(), m_tabs);
+    const QString startDir = !m_config.cwd.isEmpty() && QDir(m_config.cwd).exists()
+                                 ? m_config.cwd
+                                 : QDir::homePath();
+    const QString dir = QFileDialog::getExistingDirectory(
+        this, T("选择新会话的工作目录", "Choose a working directory for the new session"),
+        startDir);
+    if (dir.isEmpty())
+        return;
+    AppConfig cfg = m_config;
+    cfg.cwd = dir;
+    auto *tab = new ChatTab(cfg, QString(), m_tabs);
     addTab(tab);
 }
 
