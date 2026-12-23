@@ -316,13 +316,15 @@ int main(int argc, char **argv)
         termCfg.cwd = termDir;
         ada::ChatTab termTab(termCfg);
         CHECK(termTab.sessionWorkingDirectory() == QDir(termDir).absolutePath());
-        QPushButton *termBtn = nullptr;
-        for (QPushButton *b : termTab.findChildren<QPushButton *>()) {
-            if (b->text().contains(QStringLiteral("打开终端")) ||
-                b->text().contains(QStringLiteral("Open terminal")))
+        QToolButton *termBtn = nullptr;
+        for (QToolButton *b : termTab.findChildren<QToolButton *>()) {
+            if (b->toolTip().contains(QStringLiteral("打开终端")) ||
+                b->toolTip().contains(QStringLiteral("Open terminal")))
                 termBtn = b;
         }
         CHECK(termBtn != nullptr);
+        CHECK(!termBtn->icon().isNull());
+        CHECK(termBtn->text().isEmpty());
         termBtn->click();
         if (oldTerm.isNull())
             qunsetenv("TERMINAL");
@@ -806,8 +808,13 @@ int main(int argc, char **argv)
         for (QPushButton *b : opened->findChildren<QPushButton *>()) {
             if (b->text().contains(QStringLiteral("压缩")))
                 CHECK(!b->icon().isNull());
-            if (b->text().contains(QStringLiteral("终端")))
-                CHECK(!b->icon().isNull());
+        }
+        {
+            QToolButton *termTool = opened->findChild<QToolButton *>(QStringLiteral("terminalButton"));
+            CHECK(termTool != nullptr);
+            CHECK(!termTool->icon().isNull());
+            CHECK(termTool->toolTip() == QStringLiteral("打开终端") ||
+                  termTool->toolTip() == QStringLiteral("Open terminal"));
         }
         mw.setTheme(QStringLiteral("light"));
         CHECK(mw.theme() == QStringLiteral("light"));

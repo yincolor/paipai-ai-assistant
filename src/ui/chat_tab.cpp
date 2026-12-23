@@ -289,15 +289,24 @@ void ChatTab::buildUi()
     auto *toolRow = new QHBoxLayout();
     toolRow->setContentsMargins(0, 0, 0, 0);
     toolRow->setSpacing(4);
-    m_imageButton = new QPushButton(T("图片", "Image"), m_composerCard);
-    m_fileButton = new QPushButton(T("文件", "File"), m_composerCard);
-    m_pasteButton = new QPushButton(T("粘贴", "Paste"), m_composerCard);
-    m_pasteButton->setToolTip(T("剪贴板历史", "Clipboard history"));
-    m_clearButton = new QPushButton(T("清空", "Clear"), m_composerCard);
-    m_findButton = new QPushButton(T("查找", "Find"), m_composerCard);
-    m_terminalButton = new QPushButton(T("打开终端", "Open terminal"), m_composerCard);
-    m_terminalButton->setToolTip(T("在会话工作目录打开系统默认终端",
-                                   "Open the system default terminal in the session working directory"));
+    auto setupToolButton = [this](const QString &iconName, const QString &tip) {
+        auto *btn = new QToolButton(m_composerCard);
+        btn->setAutoRaise(true);
+        btn->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        btn->setIconSize(QSize(18, 18));
+        btn->setFixedSize(30, 30);
+        btn->setToolTip(tip);
+        btn->setAccessibleName(tip);
+        btn->setAccessibleDescription(tip);
+        btn->setObjectName(iconName);
+        return btn;
+    };
+    m_imageButton = setupToolButton(QStringLiteral("imageButton"), T("添加图片", "Add image"));
+    m_fileButton = setupToolButton(QStringLiteral("fileButton"), T("附加文件", "Attach file"));
+    m_pasteButton = setupToolButton(QStringLiteral("pasteButton"), T("粘贴板", "Clipboard"));
+    m_clearButton = setupToolButton(QStringLiteral("clearButton"), T("清空输入框内容", "Clear input"));
+    m_findButton = setupToolButton(QStringLiteral("findButton"), T("在对话中查找..", "Find in conversation.."));
+    m_terminalButton = setupToolButton(QStringLiteral("terminalButton"), T("打开终端", "Open terminal"));
     toolRow->addWidget(m_imageButton);
     toolRow->addWidget(m_fileButton);
     toolRow->addWidget(m_pasteButton);
@@ -551,11 +560,11 @@ void ChatTab::updateComposerStyle()
 void ChatTab::updateIcons()
 {
     updateComposerStyle();
-    auto setButtonIcon = [](QPushButton *btn, const QString &name) {
+    auto setButtonIcon = [](QAbstractButton *btn, const QString &name, int iconSize = 16) {
         if (!btn)
             return;
         btn->setIcon(themeIcon(name));
-        btn->setIconSize(QSize(16, 16));
+        btn->setIconSize(QSize(iconSize, iconSize));
     };
     setButtonIcon(m_collapseAllButton, QStringLiteral("chevrons-left"));
     setButtonIcon(m_compactButton, QStringLiteral("compact"));
@@ -563,15 +572,15 @@ void ChatTab::updateIcons()
     setButtonIcon(m_sendButton, QStringLiteral("send"));
     setButtonIcon(m_followUpButton, QStringLiteral("chevrons-down"));
     setButtonIcon(m_clearQueueButton, QStringLiteral("delete"));
-    setButtonIcon(m_findButton, QStringLiteral("search"));
+    setButtonIcon(m_findButton, QStringLiteral("search"), 18);
     setButtonIcon(m_findPrevButton, QStringLiteral("chevrons-left"));
     setButtonIcon(m_findNextButton, QStringLiteral("chevrons-right"));
     setButtonIcon(m_findCloseButton, QStringLiteral("close"));
-    setButtonIcon(m_imageButton, QStringLiteral("image"));
-    setButtonIcon(m_fileButton, QStringLiteral("file"));
-    setButtonIcon(m_pasteButton, QStringLiteral("paste"));
-    setButtonIcon(m_clearButton, QStringLiteral("delete"));
-    setButtonIcon(m_terminalButton, QStringLiteral("terminal"));
+    setButtonIcon(m_imageButton, QStringLiteral("image"), 18);
+    setButtonIcon(m_fileButton, QStringLiteral("file"), 18);
+    setButtonIcon(m_pasteButton, QStringLiteral("paste"), 18);
+    setButtonIcon(m_clearButton, QStringLiteral("delete"), 18);
+    setButtonIcon(m_terminalButton, QStringLiteral("terminal"), 18);
 }
 
 void ChatTab::retranslateUi()
@@ -599,16 +608,17 @@ void ChatTab::retranslateUi()
     }
     if (m_statsLabel)
         m_statsLabel->setToolTip(T("会话 token / 成本统计", "Session token / cost stats"));
-    if (m_imageButton)
-        m_imageButton->setText(T("图片", "Image"));
-    if (m_fileButton)
-        m_fileButton->setText(T("文件", "File"));
-    if (m_pasteButton) {
-        m_pasteButton->setText(T("粘贴", "Paste"));
-        m_pasteButton->setToolTip(T("剪贴板历史", "Clipboard history"));
-    }
-    if (m_clearButton)
-        m_clearButton->setText(T("清空", "Clear"));
+    auto retranslateToolButton = [](QToolButton *btn, const QString &tip) {
+        if (!btn)
+            return;
+        btn->setToolTip(tip);
+        btn->setAccessibleName(tip);
+        btn->setAccessibleDescription(tip);
+    };
+    retranslateToolButton(m_imageButton, T("添加图片", "Add image"));
+    retranslateToolButton(m_fileButton, T("附加文件", "Attach file"));
+    retranslateToolButton(m_pasteButton, T("粘贴板", "Clipboard"));
+    retranslateToolButton(m_clearButton, T("清空输入框内容", "Clear input"));
     if (m_followUpButton) {
         m_followUpButton->setText(T("排队", "Follow up"));
         m_followUpButton->setToolTip(T("在当前任务结束后再发送（Follow up）", "Queue to send after the current run finishes (Follow up)"));
@@ -621,13 +631,8 @@ void ChatTab::retranslateUi()
         m_compactButton->setText(T("压缩", "Compact"));
         m_compactButton->setToolTip(T("手动压缩上下文", "Manually compact context"));
     }
-    if (m_findButton)
-        m_findButton->setText(T("查找", "Find"));
-    if (m_terminalButton) {
-        m_terminalButton->setText(T("打开终端", "Open terminal"));
-        m_terminalButton->setToolTip(T("在会话工作目录打开系统默认终端",
-                                       "Open the system default terminal in the session working directory"));
-    }
+    retranslateToolButton(m_findButton, T("在对话中查找..", "Find in conversation.."));
+    retranslateToolButton(m_terminalButton, T("打开终端", "Open terminal"));
     if (m_clearQueueButton)
         m_clearQueueButton->setText(T("清空队列", "Clear queue"));
     if (m_findEdit)
