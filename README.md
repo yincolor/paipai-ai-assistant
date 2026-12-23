@@ -6,8 +6,6 @@
 `pi --mode rpc` 子进程，通过 stdin/stdout 上的 JSONL 协议通信，在原生 Qt6
 窗口中呈现对话气泡、可折叠思考过程、工具事件、会话管理、附件和插件管理。
 
-> 旧版 GTK4/C11 实现已归档到 `tmp/legacy/`。
-
 ## 功能概览
 
 ### 会话管理与标签页
@@ -94,7 +92,7 @@
 
 - CMake ≥ 3.16
 - 支持 C++17 的编译器
-- Qt 6.4+（Widgets、Svg）
+- Qt 6.4+（Widgets、Svg；打包 AppImage 需要 `qmake6` 与 `qt6-wayland`）
 - Python 3（仅测试用 fake pi）
 - Linux 桌面环境（X11/Wayland）
 
@@ -122,6 +120,24 @@ cmake --build build-asan -j
 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
   ctest --test-dir build-asan --output-on-failure
 ```
+
+## 打包与发布
+
+发布产物包含 `.tar.gz`、`.deb`、`.rpm` 与自包含 `.AppImage`：
+
+- CI / Release 在 **Debian 12** 容器中构建（Qt 6.4、glibc 2.36），生成的二进制兼容 Debian 12，以及 Debian 13 等更新发行版。
+- `.AppImage` 内嵌 Qt 6.4 运行库与 XCB / Wayland / SVG 插件，通过 `qt.conf` 与 AppRun hook 隔离宿主 Qt；在 Debian 13（系统 Qt 6.8）上运行时不会加载系统 Qt 6.8。
+- AppImage 首次构建会下载 `linuxdeploy` 与 `linuxdeploy-plugin-qt`，需要系统提供 `qmake6`、`qt6-wayland`、`qt6-svg-dev`。
+- 若目标系统未安装 FUSE2，可执行 `./paipai-ai-assistant-*.AppImage --appimage-extract-and-run`。
+
+本地构建：
+
+```bash
+packaging/build-packages.sh
+packaging/build-appimage.sh
+```
+
+输出位于 `dist/`，并生成 `SHA256SUMS`。
 
 ## 项目结构
 
@@ -152,7 +168,7 @@ tests/
   test_ui.cpp           虚拟列表、滚动、缩放的 UI 测试
   test_chat.cpp         基于 fake pi 的端到端聊天/历史滚动测试
   fake_pi.py            测试用模拟 pi RPC 进程
-packaging/              桌面文件、图标、deb/rpm/tgz 打包脚本
+packaging/              桌面文件、图标、deb/rpm/tgz/AppImage 打包脚本
 .github/workflows/      CI 与 Release 工作流
 third_party/            md4c、cJSON
 ```

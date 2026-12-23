@@ -56,7 +56,7 @@
 - [+] 明亮 / 暗黑 / 跟随系统主题：新增 `src/ui/theme.*` 统一调色板与颜色 token，运行时切换并持久化到配置 `theme`；菜单“视图 → 主题”和设置对话框均可切换。
 - [+] 气泡配色按主题适配：用户消息绿色主题（明亮/暗黑独立背景、色条、文字色），AI/工具/系统色条按主题取值，错误红色随主题变化。
 - [+] 主题 SVG 图标：新增 `assets/icons/icons.qrc` 打包 light/dark 两套图标，按钮、菜单、会话右键菜单、工具栏、对话框和消息气泡折叠控件均按当前主题加载图标；新增 `compact`/`terminal` 图标映射。
-- [+] 打包依赖更新：Deb 增加 `libqt6svg6`、`qt6-svg-plugins`，RPM 增加 `libQt6Svg.so.6`。
+- [+] 打包依赖更新：Deb 增加 `libqt6svg6`，RPM 增加 `libQt6Svg.so.6`。
 
 ## 已知限制
 
@@ -80,3 +80,7 @@
 - [+] CI / Release 工作流补齐 `qt6-svg-dev` 构建依赖与 `libqt6svg6` 运行依赖。
 - [+] 现代 C++ 整理：`std::unique_ptr` 管理非 Qt 父对象所有权（`ChatTab::m_state`、`VirtualChatView::m_measurer`、`PiRpc::m_process`）、`HistoryItemPtr` 别名、`std::move` 减少拷贝、i18n 表改为 `constexpr std::array`。
 - [+] 修复 `PiRpc::stop()` 超时回调在进程对象销毁后的悬空指针风险。
+
+- [+] CI 构建基准迁移到 Debian 12 容器（glibc 2.36、Qt 6.4），兼容 Debian 12/13 及更新发行版。
+- [+] 新增 AppImage 发布产物（内嵌 Qt 6.4、XCB/Wayland 平台插件与 SVG 插件），并在 Debian 13（无系统 Qt）容器中做冒烟测试。
+- [+] 修复 Ubuntu 24.04 不存在 `qt6-svg-plugins` 包导致的 `package-smoke` 失败。

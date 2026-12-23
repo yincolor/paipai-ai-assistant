@@ -80,7 +80,7 @@ Section: utils
 Priority: optional
 Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_SIZE}
-Depends: libc6, libstdc++6, libqt6core6, libqt6gui6, libqt6widgets6, libqt6svg6, qt6-svg-plugins
+Depends: libc6, libstdc++6, libqt6core6, libqt6gui6, libqt6widgets6, libqt6svg6
 Maintainer: Paipai AI Assistant <noreply@example.com>
 Description: Desktop client for the PI coding agent
  Native Qt6 desktop client that talks to the PI coding agent over its RPC
