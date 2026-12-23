@@ -3,6 +3,7 @@
 #include <QJsonObject>
 #include <QMap>
 #include <QString>
+#include <QStringList>
 
 namespace ada {
 
@@ -13,6 +14,8 @@ public:
     AgentStatus status = AgentStatus::Idle;
     bool aborted = false;
     bool compacting = false;
+    bool autoCompaction = true;
+    bool autoRetry = true;
     QString modelId;
     QString provider;
     QString sessionFile;
@@ -22,6 +25,8 @@ public:
     QString lastError;
     QString streamText;
     QString streamThinking;
+    QStringList steeringQueue;
+    QStringList followUpQueue;
 
     void reset();
     void updateFromStateData(const QJsonObject &data);

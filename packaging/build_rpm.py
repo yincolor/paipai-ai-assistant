@@ -83,6 +83,7 @@ REQUIRES = [
     "libQt6Core.so.6()(64bit)",
     "libQt6Gui.so.6()(64bit)",
     "libQt6Widgets.so.6()(64bit)",
+    "libQt6Svg.so.6()(64bit)",
 ]
 
 

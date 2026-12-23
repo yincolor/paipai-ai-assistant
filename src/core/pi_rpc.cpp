@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QProcessEnvironment>
+#include <QPointer>
 #include <QTimer>
 
 namespace ada {
@@ -20,17 +21,21 @@ PiRpc::~PiRpc()
     // Pending callbacks capture their owner (e.g. ChatTab). Do not invoke them
     // while the owner is being torn down and QProcess drains buffered output.
     m_pending.clear();
-    if (m_process) {
-        m_process->disconnect(this);
-        if (m_process->state() != QProcess::NotRunning) {
-            m_process->terminate();
-            if (!m_process->waitForFinished(500))
-                m_process->kill();
-            m_process->waitForFinished(500);
-        }
-        delete m_process;
-        m_process = nullptr;
+    disposeProcess(500);
+}
+
+void PiRpc::disposeProcess(int graceMs)
+{
+    if (!m_process)
+        return;
+    m_process->disconnect(this);
+    if (m_process->state() != QProcess::NotRunning) {
+        m_process->terminate();
+        if (!m_process->waitForFinished(graceMs))
+            m_process->kill();
+        m_process->waitForFinished(500);
     }
+    m_process.reset();
 }
 
 bool PiRpc::start(const QString &program, const QStringList &args, const QString &cwd,
@@ -38,22 +43,14 @@ bool PiRpc::start(const QString &program, const QStringList &args, const QString
 {
     if (m_process) {
         m_stopping = true;
-        if (m_process->state() != QProcess::NotRunning) {
-            m_process->terminate();
-            if (!m_process->waitForFinished(400))
-                m_process->kill();
-            m_process->waitForFinished(400);
-        }
-        m_process->disconnect(this);
-        delete m_process;
-        m_process = nullptr;
+        disposeProcess(400);
     }
     m_stopping = false;
     m_stdoutBuf.clear();
     m_stderr.clear();
     m_pending.clear();
 
-    m_process = new QProcess(this);
+    m_process = std::make_unique<QProcess>();
     m_process->setProcessChannelMode(QProcess::SeparateChannels);
     m_process->setProgram(program);
     m_process->setArguments(args);
@@ -69,10 +66,10 @@ bool PiRpc::start(const QString &program, const QStringList &args, const QString
     }
     m_process->setProcessEnvironment(env);
 
-    connect(m_process, &QProcess::readyReadStandardOutput, this, &PiRpc::onReadyReadStdout);
-    connect(m_process, &QProcess::readyReadStandardError, this, &PiRpc::onReadyReadStderr);
-    connect(m_process, &QProcess::finished, this, &PiRpc::onProcessFinished);
-    connect(m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError err) {
+    connect(m_process.get(), &QProcess::readyReadStandardOutput, this, &PiRpc::onReadyReadStdout);
+    connect(m_process.get(), &QProcess::readyReadStandardError, this, &PiRpc::onReadyReadStderr);
+    connect(m_process.get(), &QProcess::finished, this, &PiRpc::onProcessFinished);
+    connect(m_process.get(), &QProcess::errorOccurred, this, [this](QProcess::ProcessError err) {
         if (err == QProcess::FailedToStart) {
             const QString msg = m_process ? m_process->errorString() : QStringLiteral("failed to start");
             failAllPending(QStringLiteral("pi start failed: ") + msg);
@@ -98,7 +95,7 @@ void PiRpc::stop(int graceMs)
     if (m_process->state() == QProcess::NotRunning)
         return;
     m_process->terminate();
-    QProcess *proc = m_process;
+    QPointer<QProcess> proc(m_process.get());
     QTimer::singleShot(graceMs, this, [proc]() {
         if (proc && proc->state() != QProcess::NotRunning)
             proc->kill();

@@ -1,5 +1,7 @@
 #include "markdown.h"
 
+#include "i18n.h"
+
 extern "C" {
 #include "entity.h"
 }
@@ -206,7 +208,8 @@ int onEnterSpan(MD_SPANTYPE type, void *detail, void *userdata)
         break;
     }
     case MD_SPAN_IMG:
-        st->html += QStringLiteral("<span style=\"color: gray;\">[图片]</span>");
+        st->html += QStringLiteral("<span style=\"color: gray;\">") +
+                    T("[图片]", "[Image]") + QStringLiteral("</span>");
         closer = QString();
         break;
     case MD_SPAN_CODE:
@@ -290,17 +293,12 @@ int onText(MD_TEXTTYPE type, const MD_CHAR *text, MD_SIZE size, void *userdata)
 
 } // namespace
 
-QString markdownToHtml(const QString &markdown)
+namespace {
+
+QString renderMarkdownBlock(const QString &input)
 {
-    QString input = markdown;
-    bool truncated = false;
-    if (input.size() > kMaxMarkdownChars) {
-        input.truncate(kMaxMarkdownChars);
-        truncated = true;
-    }
     if (input.trimmed().isEmpty())
         return QString();
-
     QByteArray bytes = input.toUtf8();
     ParseState st;
     MD_PARSER parser = {};
@@ -312,13 +310,196 @@ QString markdownToHtml(const QString &markdown)
     parser.leave_span = onLeaveSpan;
     parser.text = onText;
     int rc = md_parse(bytes.constData(), static_cast<MD_SIZE>(bytes.size()), &parser, &st);
-    if (rc != 0 || st.html.isEmpty()) {
-        QString fallback = plainTextToHtml(input);
-        return fallback;
-    }
-    if (truncated)
-        st.html += QStringLiteral("<p><i>…（内容过长，已截断）</i></p>");
+    if (rc != 0 || st.html.isEmpty())
+        return plainTextToHtml(input);
     return st.html;
+}
+
+bool isFenceOpen(const QString &line, QChar *ch, int *len)
+{
+    int i = 0;
+    while (i < line.size() && i < 3 && line.at(i) == QLatin1Char(' '))
+        ++i;
+    if (i >= line.size())
+        return false;
+    const QChar c = line.at(i);
+    if (c != QLatin1Char('`') && c != QLatin1Char('~'))
+        return false;
+    int j = i;
+    while (j < line.size() && line.at(j) == c)
+        ++j;
+    const int count = j - i;
+    if (count < 3)
+        return false;
+    if (ch) *ch = c;
+    if (len) *len = count;
+    return true;
+}
+
+bool isFenceClose(const QString &line, QChar ch, int len)
+{
+    int i = 0;
+    while (i < line.size() && i < 3 && line.at(i) == QLatin1Char(' '))
+        ++i;
+    int j = i;
+    while (j < line.size() && line.at(j) == ch)
+        ++j;
+    if (j - i < len)
+        return false;
+    for (int k = j; k < line.size(); ++k) {
+        if (!line.at(k).isSpace())
+            return false;
+    }
+    return true;
+}
+
+bool isListMarker(const QString &line)
+{
+    int i = 0;
+    while (i < line.size() && i < 3 && line.at(i) == QLatin1Char(' '))
+        ++i;
+    const QString t = line.mid(i);
+    if (t.isEmpty())
+        return false;
+    if (t.size() == 1 && (t.at(0) == QLatin1Char('-') ||
+                          t.at(0) == QLatin1Char('*') ||
+                          t.at(0) == QLatin1Char('+')))
+        return true;
+    if (t.size() >= 2 &&
+        (t.at(0) == QLatin1Char('-') || t.at(0) == QLatin1Char('*') ||
+         t.at(0) == QLatin1Char('+')) &&
+        (t.at(1) == QLatin1Char(' ') || t.at(1) == QLatin1Char('\t')))
+        return true;
+    int j = 0;
+    while (j < t.size() && t.at(j).isDigit())
+        ++j;
+    if (j > 0 && j < t.size() &&
+        (t.at(j) == QLatin1Char('.') || t.at(j) == QLatin1Char(')')) &&
+        (j + 1 == t.size() || t.at(j + 1) == QLatin1Char(' ') ||
+         t.at(j + 1) == QLatin1Char('\t')))
+        return true;
+    return false;
+}
+
+bool isQuoteLine(const QString &line)
+{
+    return line.trimmed().startsWith(QLatin1Char('>'));
+}
+
+bool isIndentedLine(const QString &line)
+{
+    return line.startsWith(QStringLiteral("    ")) || line.startsWith(QLatin1Char('\t'));
+}
+
+// Split Markdown into top-level block chunks. Blank lines separate blocks,
+// except inside fenced code, lists, blockquotes and indented code where we
+// keep the chunk open so loose lists / multi-paragraph quotes still parse as
+// one unit (and ordered lists keep their numbering).
+QStringList splitMarkdownBlocks(const QString &markdown)
+{
+    const QStringList lines = markdown.split(QLatin1Char('\n'), Qt::KeepEmptyParts);
+    QStringList blocks;
+    QStringList current;
+    enum Kind { None, Paragraph, List, Quote, Indented, Fence } kind = None;
+    bool inFence = false;
+    QChar fenceChar;
+    int fenceLen = 0;
+
+    auto flush = [&]() {
+        if (!current.isEmpty()) {
+            const QString block = current.join(QLatin1Char('\n'));
+            if (!block.trimmed().isEmpty())
+                blocks.push_back(block);
+            current.clear();
+        }
+        kind = None;
+    };
+
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString &line = lines.at(i);
+        if (inFence) {
+            current.push_back(line);
+            if (isFenceClose(line, fenceChar, fenceLen)) {
+                inFence = false;
+                kind = None;
+            }
+            continue;
+        }
+        if (line.trimmed().isEmpty()) {
+            if (current.isEmpty())
+                continue;
+            int j = i + 1;
+            while (j < lines.size() && lines.at(j).trimmed().isEmpty())
+                ++j;
+            bool keep = false;
+            if (j < lines.size()) {
+                const QString &next = lines.at(j);
+                if (kind == List)
+                    keep = isListMarker(next) || isIndentedLine(next) ||
+                           next.startsWith(QStringLiteral("  "));
+                else if (kind == Quote)
+                    keep = isQuoteLine(next);
+                else if (kind == Indented)
+                    keep = isIndentedLine(next);
+            }
+            if (keep)
+                current.push_back(line);
+            else
+                flush();
+            continue;
+        }
+        QChar fc;
+        int fl = 0;
+        const bool fenceOpen = isFenceOpen(line, &fc, &fl);
+        if (current.isEmpty()) {
+            if (fenceOpen) {
+                kind = Fence;
+                inFence = true;
+                fenceChar = fc;
+                fenceLen = fl;
+            } else if (isListMarker(line)) {
+                kind = List;
+            } else if (isQuoteLine(line)) {
+                kind = Quote;
+            } else if (isIndentedLine(line)) {
+                kind = Indented;
+            } else {
+                kind = Paragraph;
+            }
+            current.push_back(line);
+            continue;
+        }
+        if (fenceOpen && kind != Fence) {
+            kind = Fence;
+            inFence = true;
+            fenceChar = fc;
+            fenceLen = fl;
+        }
+        current.push_back(line);
+    }
+    flush();
+    return blocks;
+}
+
+} // namespace
+
+QString markdownToHtml(const QString &markdown)
+{
+    QString input = markdown;
+    bool truncated = false;
+    if (input.size() > kMaxMarkdownChars) {
+        input.truncate(kMaxMarkdownChars);
+        truncated = true;
+    }
+    if (input.trimmed().isEmpty())
+        return QString();
+    QString html = renderMarkdownBlock(input);
+    if (truncated) {
+        html += QStringLiteral("<p><i>") +
+                T("…（内容过长，已截断）", "… (content truncated)") +
+                QStringLiteral("</i></p>");
+    }
+    return html;
 }
 
 QString plainTextToHtml(const QString &text)
@@ -327,6 +508,57 @@ QString plainTextToHtml(const QString &text)
     escaped.replace(QLatin1String("\r\n"), QLatin1String("\n"));
     escaped.replace(QLatin1Char('\n'), QLatin1String("<br/>"));
     return QStringLiteral("<p style=\"white-space: pre-wrap;\">") + escaped + QStringLiteral("</p>");
+}
+
+QString IncrementalMarkdown::update(const QString &markdown)
+{
+    QString input = markdown;
+    bool truncated = false;
+    if (input.size() > kMaxMarkdownChars) {
+        input.truncate(kMaxMarkdownChars);
+        truncated = true;
+    }
+    if (input.trimmed().isEmpty()) {
+        reset();
+        return QString();
+    }
+    const QStringList sources = splitMarkdownBlocks(input);
+    int reuse = 0;
+    while (reuse < m_blocks.size() && reuse < sources.size() &&
+           m_blocks.at(reuse).source == sources.at(reuse)) {
+        ++reuse;
+    }
+    QVector<Block> next;
+    next.reserve(sources.size());
+    for (int i = 0; i < reuse; ++i)
+        next.push_back(m_blocks.at(i));
+    int parsed = 0;
+    for (int i = reuse; i < sources.size(); ++i) {
+        Block b;
+        b.source = sources.at(i);
+        b.html = renderMarkdownBlock(b.source);
+        next.push_back(b);
+        ++parsed;
+    }
+    m_blocks = std::move(next);
+    m_lastReused = reuse;
+    m_lastParsed = parsed;
+    QString html;
+    for (const Block &b : m_blocks)
+        html += b.html;
+    if (truncated) {
+        html += QStringLiteral("<p><i>") +
+                T("…（内容过长，已截断）", "… (content truncated)") +
+                QStringLiteral("</i></p>");
+    }
+    return html;
+}
+
+void IncrementalMarkdown::reset()
+{
+    m_blocks.clear();
+    m_lastParsed = 0;
+    m_lastReused = 0;
 }
 
 } // namespace ada

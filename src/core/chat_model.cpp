@@ -22,9 +22,25 @@ ChatMessagePtr ChatList::append(ChatMessagePtr msg)
         msg = std::make_shared<ChatMessage>();
     if (msg->id == 0)
         msg->id = m_nextId++;
-    m_messages.push_back(msg);
+    m_messages.push_back(std::move(msg));
     emit messageAppended(m_messages.size() - 1);
-    return msg;
+    return m_messages.last();
+}
+
+void ChatList::appendBatch(const QVector<ChatMessagePtr> &msgs)
+{
+    if (msgs.isEmpty())
+        return;
+    const int first = m_messages.size();
+    for (const auto &incoming : msgs) {
+        ChatMessagePtr msg = incoming;
+        if (!msg)
+            msg = std::make_shared<ChatMessage>();
+        if (msg->id == 0)
+            msg->id = m_nextId++;
+        m_messages.push_back(std::move(msg));
+    }
+    emit messagesAppended(first, msgs.size());
 }
 
 void ChatList::prepend(const QVector<ChatMessagePtr> &msgs)

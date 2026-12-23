@@ -1,12 +1,31 @@
+#include "ui/app_icon.h"
+#include "ui/branch_dialog.h"
+#include "ui/plugin_dialog.h"
 #include "ui/chat_tab.h"
+#include "ui/clipboard_history.h"
 #include "ui/main_window.h"
+#include "ui/message_bubble.h"
+#include "ui/settings_dialog.h"
+#include "ui/theme.h"
 #include "ui/virtual_chat_view.h"
 #include "core/config.h"
+#include "core/i18n.h"
 #include "core/session_history.h"
 #include "core/util.h"
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMenuBar>
 #include <QListWidget>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QSplitter>
 #include <QMouseEvent>
 #include <QTabWidget>
 #include <QElapsedTimer>
@@ -16,6 +35,7 @@
 #include <QFile>
 #include <QTextStream>
 #include <QTimer>
+#include <QToolButton>
 #include <QTemporaryDir>
 
 #include <cstdio>
@@ -50,9 +70,28 @@ static QString makeSession(const QString &path)
 
 int main(int argc, char **argv)
 {
+    QTemporaryDir configDir;
+    CHECK(configDir.isValid());
+    qputenv("XDG_CONFIG_HOME", configDir.path().toUtf8());
     QApplication app(argc, argv);
+    CHECK(ada::AppConfig::configPath().startsWith(configDir.path()));
+    ada::i18nSetLanguage(QStringLiteral("zh"));
     QTemporaryDir dir;
     CHECK(dir.isValid());
+
+    // Clipboard history persistence + preview
+    {
+        ada::ClipboardHistory clip;
+        clip.clear();
+        clip.pushText(QStringLiteral("line one\nline two"));
+        CHECK(clip.entries().size() == 1);
+        CHECK(ada::ClipboardHistory::previewOf(clip.entries().first())
+                  .contains(QStringLiteral("2 行")));
+        CHECK(QFileInfo::exists(
+            QDir(configDir.path()).filePath(QStringLiteral("paipai-ai-assistant/clipboard_history.txt"))));
+        clip.clear();
+        CHECK(clip.isEmpty());
+    }
 
     ada::AppConfig cfg;
     cfg.piCommand = QStringLiteral(FAKE_PI_SCRIPT);
@@ -82,16 +121,504 @@ int main(int argc, char **argv)
 
     tab.setPromptText(QStringLiteral("tool: ls"));
     tab.sendPrompt();
-    CHECK(waitFor([&]() { return tab.chatList()->size() >= 5 &&
+    CHECK(waitFor([&]() { return tab.chatList()->size() >= 4 &&
                                  !tab.isAgentRunning(); }));
     {
-        bool foundTool = false;
+        int toolCount = 0;
+        bool foundMerged = false;
         for (int i = 0; i < tab.chatList()->size(); ++i) {
             auto m = tab.chatList()->at(i);
-            if (m && m->role == ada::MsgRole::Tool && m->toolTitle.contains(QStringLiteral("完成")))
-                foundTool = true;
+            if (!m || m->role != ada::MsgRole::Tool)
+                continue;
+            ++toolCount;
+            if (m->toolCallId == QStringLiteral("call_1") &&
+                m->toolName == QStringLiteral("bash") && m->toolHasCall &&
+                m->toolCallBody == QStringLiteral("ls") && m->toolHasResult &&
+                m->toolResultBody.contains(QStringLiteral("tool output")) &&
+                m->toolDurationMs == 12 && !m->toolError && !m->toolExpanded)
+                foundMerged = true;
         }
-        CHECK(foundTool);
+        CHECK(foundMerged);
+        CHECK(toolCount == 1);
+    }
+
+    // Error tool result: merged card auto-expanded and flagged as error.
+    tab.setPromptText(QStringLiteral("tool-error: false"));
+    tab.sendPrompt();
+    CHECK(waitFor([&]() {
+        if (tab.isAgentRunning())
+            return false;
+        for (int i = 0; i < tab.chatList()->size(); ++i) {
+            auto m = tab.chatList()->at(i);
+            if (m && m->role == ada::MsgRole::Tool && m->toolCallId == QStringLiteral("call_2") &&
+                m->toolHasResult && m->toolError)
+                return true;
+        }
+        return false;
+    }));
+    {
+        int errorCards = 0;
+        for (int i = 0; i < tab.chatList()->size(); ++i) {
+            auto m = tab.chatList()->at(i);
+            if (m && m->role == ada::MsgRole::Tool && m->toolCallId == QStringLiteral("call_2")) {
+                ++errorCards;
+                CHECK(m->toolName == QStringLiteral("bash"));
+                CHECK(m->toolCallBody == QStringLiteral("false"));
+                CHECK(m->toolResultBody.contains(QStringLiteral("tool error output")));
+                CHECK(m->toolDurationMs == 5);
+                CHECK(m->toolError);
+                CHECK(m->toolExpanded);
+            }
+        }
+        CHECK(errorCards == 1);
+    }
+
+    // Toolbar controls: models, thinking levels, auto flags, stats.
+    {
+        QComboBox *modelCombo = nullptr;
+        QComboBox *thinkCombo = nullptr;
+        CHECK(waitFor([&]() {
+            for (QComboBox *c : tab.findChildren<QComboBox *>()) {
+                if (c->count() == 2 && c->itemText(0).contains(QStringLiteral("Fake Model")))
+                    modelCombo = c;
+                if (c->count() == 3 && c->itemText(0) == QStringLiteral("off"))
+                    thinkCombo = c;
+            }
+            return modelCombo && thinkCombo;
+        }));
+        CHECK(waitFor([&]() {
+            for (QLabel *l : tab.findChildren<QLabel *>()) {
+                if (l->text().contains(QStringLiteral("tok 1234")))
+                    return true;
+            }
+            return false;
+        }));
+        thinkCombo->setCurrentIndex(thinkCombo->findText(QStringLiteral("low")));
+        CHECK(waitFor([&]() { return tab.config().thinkingLevel == QStringLiteral("low"); }));
+        const int otherIdx = modelCombo->findText(QStringLiteral("Other Model"), Qt::MatchContains);
+        CHECK(otherIdx >= 0);
+        modelCombo->setCurrentIndex(otherIdx);
+        CHECK(waitFor([&]() { return tab.config().modelId == QStringLiteral("other-model"); }));
+        const auto checks = tab.findChildren<QCheckBox *>();
+        CHECK(checks.size() >= 2);
+    }
+
+    // Input history (Ctrl+Up/Down), slash command completion and composer key handling.
+    {
+        tab.setPromptText(QStringLiteral("hist-1"));
+        tab.sendPrompt();
+        CHECK(waitFor([&]() { return tab.chatList()->size() >= 7 && !tab.isAgentRunning(); }));
+        QPlainTextEdit *composer = tab.findChild<QPlainTextEdit *>();
+        CHECK(composer != nullptr);
+        tab.setPromptText(QStringLiteral("draft"));
+        QKeyEvent up(QEvent::KeyPress, Qt::Key_Up, Qt::ControlModifier);
+        QCoreApplication::sendEvent(composer, &up);
+        CHECK(tab.promptText() == QStringLiteral("hist-1"));
+        QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::ControlModifier);
+        QCoreApplication::sendEvent(composer, &down);
+        CHECK(tab.promptText() == QStringLiteral("draft"));
+        tab.setPromptText(QStringLiteral("/he"));
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 80);
+        QKeyEvent tabKey(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+        QCoreApplication::sendEvent(composer, &tabKey);
+        CHECK(tab.promptText() == QStringLiteral("/help"));
+        tab.setPromptText(QString());
+    }
+
+    // Running interaction: steer / follow-up queues, queue clear, abort restore, compact.
+    {
+        tab.setPromptText(QStringLiteral("hold please"));
+        tab.sendPrompt();
+        CHECK(waitFor([&]() { return tab.isAgentRunning(); }));
+        CHECK(tab.steeringQueue().isEmpty());
+
+        tab.setPromptText(QStringLiteral("steer one"));
+        tab.sendPrompt();
+        CHECK(waitFor([&]() { return tab.steeringQueue().contains(QStringLiteral("steer one")); }));
+
+        tab.setPromptText(QStringLiteral("follow up one"));
+        tab.sendFollowUp();
+        CHECK(waitFor([&]() { return tab.followUpQueue().contains(QStringLiteral("follow up one")); }));
+
+        tab.clearQueuedMessages();
+        CHECK(waitFor([&]() {
+            return tab.steeringQueue().isEmpty() && tab.followUpQueue().isEmpty();
+        }));
+        CHECK(waitFor([&]() {
+            return tab.promptText().contains(QStringLiteral("steer one")) &&
+                   tab.promptText().contains(QStringLiteral("follow up one"));
+        }));
+        tab.setPromptText(QString());
+
+        tab.setPromptText(QStringLiteral("abort me"));
+        tab.sendPrompt();
+        CHECK(waitFor([&]() { return tab.steeringQueue().contains(QStringLiteral("abort me")); }));
+        tab.abortAndClearQueue();
+        CHECK(waitFor([&]() {
+            return !tab.isAgentRunning() &&
+                   tab.promptText().contains(QStringLiteral("abort me"));
+        }));
+        CHECK(tab.steeringQueue().isEmpty());
+        CHECK(tab.followUpQueue().isEmpty());
+        tab.setPromptText(QString());
+
+        tab.compactContext();
+        CHECK(waitFor([&]() {
+            for (int i = 0; i < tab.chatList()->size(); ++i) {
+                auto m = tab.chatList()->at(i);
+                if (m && m->role == ada::MsgRole::System &&
+                    m->text.contains(QStringLiteral("150000")) &&
+                    m->text.contains(QStringLiteral("32000")))
+                    return true;
+            }
+            return false;
+        }));
+    }
+
+    // Session search + Markdown export snapshot.
+    {
+        tab.setPromptText(QStringLiteral("searchable needle"));
+        tab.sendPrompt();
+        CHECK(waitFor([&]() {
+            return !tab.isAgentRunning() && tab.isProcessRunning();
+        }));
+        CHECK(tab.findMatchCount() == 0);
+        CHECK(tab.findInChat(QStringLiteral("searchable needle")) >= 2);
+        const int firstRow = tab.currentFindRow();
+        CHECK(firstRow >= 0);
+        tab.findNext();
+        CHECK(tab.currentFindRow() >= 0);
+        tab.findPrevious();
+        CHECK(tab.currentFindRow() == firstRow);
+        tab.openFindBar();
+        const QString md = tab.conversationMarkdown();
+        CHECK(md.contains(QStringLiteral("searchable needle")));
+        CHECK(md.contains(QStringLiteral("## ")));
+    }
+
+    // Terminal button opens the configured terminal in the session working directory.
+    {
+        const QString termDir = dir.filePath(QStringLiteral("term-cwd"));
+        QDir().mkpath(termDir);
+        const QString outFile = dir.filePath(QStringLiteral("term-pwd.txt"));
+        const QString termScript = dir.filePath(QStringLiteral("fake-terminal.sh"));
+        QFile tf(termScript);
+        CHECK(tf.open(QIODevice::WriteOnly | QIODevice::Text));
+        tf.write(QStringLiteral("#!/bin/sh\npwd > '").toUtf8() + outFile.toUtf8() +
+                 QStringLiteral("'\n").toUtf8());
+        tf.close();
+        QFile::setPermissions(termScript, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        const QByteArray oldTerm = qgetenv("TERMINAL");
+        qputenv("TERMINAL", termScript.toUtf8());
+
+        ada::AppConfig termCfg = cfg;
+        termCfg.cwd = termDir;
+        ada::ChatTab termTab(termCfg);
+        CHECK(termTab.sessionWorkingDirectory() == QDir(termDir).absolutePath());
+        QPushButton *termBtn = nullptr;
+        for (QPushButton *b : termTab.findChildren<QPushButton *>()) {
+            if (b->text().contains(QStringLiteral("打开终端")) ||
+                b->text().contains(QStringLiteral("Open terminal")))
+                termBtn = b;
+        }
+        CHECK(termBtn != nullptr);
+        termBtn->click();
+        if (oldTerm.isNull())
+            qunsetenv("TERMINAL");
+        else
+            qputenv("TERMINAL", oldTerm);
+        CHECK(waitFor([&]() {
+            QFile f(outFile);
+            if (!f.open(QIODevice::ReadOnly))
+                return false;
+            const QString p = QString::fromUtf8(f.readAll()).trimmed();
+            return !p.isEmpty() && QDir(p).absolutePath() == QDir(termDir).absolutePath();
+        }, 3000));
+    }
+
+    // Extension UI: persistent status/widget, non-modal dialog timeout and cleanup.
+    {
+        ada::ChatTab extTab(cfg, dir.filePath(QStringLiteral("sessions/--tmp--/ext.jsonl")));
+        extTab.resize(600, 400);
+        extTab.show();
+        extTab.start();
+        CHECK(waitFor([&]() { return extTab.isProcessRunning(); }));
+
+        extTab.setPromptText(QStringLiteral("ext"));
+        extTab.sendPrompt();
+        CHECK(waitFor([&]() {
+            return extTab.extensionStatusText().contains(QStringLiteral("Extension status")) &&
+                   extTab.extensionWidgetText().contains(QStringLiteral("Widget line 1"));
+        }));
+        CHECK(!extTab.extensionStatusText().contains(QChar(0x1B)));
+        CHECK(!extTab.extensionStatusText().contains(QStringLiteral("[32m")));
+        CHECK(!extTab.extensionWidgetText().contains(QChar(0x1B)));
+        CHECK(!extTab.extensionWidgetText().contains(QStringLiteral("[1m")));
+        CHECK(waitFor([&]() { return !extTab.isAgentRunning(); }));
+
+        extTab.setPromptText(QStringLiteral("ext-dialog"));
+        extTab.sendPrompt();
+        CHECK(waitFor([&]() { return extTab.pendingExtensionDialogCount() == 1; }));
+        CHECK(waitFor([&]() { return !extTab.isAgentRunning(); }));
+
+        extTab.setPromptText(QStringLiteral("ext-timeout"));
+        extTab.sendPrompt();
+        CHECK(waitFor([&]() { return extTab.pendingExtensionDialogCount() == 2; }));
+        CHECK(waitFor([&]() { return extTab.pendingExtensionDialogCount() == 1; }, 1500));
+        extTab.stop();
+        CHECK(extTab.pendingExtensionDialogCount() == 0);
+    }
+
+    // Plugin dialog output: split UTF-8 chunks + ANSI/CR must not garble.
+    {
+        const QString script = dir.filePath(QStringLiteral("plugin_emit.py"));
+        QFile sf(script);
+        CHECK(sf.open(QIODevice::WriteOnly));
+        const QString scriptText = QStringLiteral(
+            "#!/usr/bin/env python3\n"
+            "import sys, time\n"
+            "text = 'User packages:\\n  npm:\u4e2d\u6587\u63d2\u4ef6\\n    /tmp/\u8def\u5f84\\n'\n"
+            "data = b'\\x1b[32m' + text.encode('utf-8') + b'\\x1b[0m'\n"
+            "for i in range(0, len(data), 2):\n"
+            "    sys.stdout.buffer.write(data[i:i+2])\n"
+            "    sys.stdout.buffer.flush()\n"
+            "    time.sleep(0.002)\n");
+        sf.write(scriptText.toUtf8());
+        sf.close();
+        ada::AppConfig pcfg = cfg;
+        pcfg.piCommand = QStringLiteral("python3 ") + script;
+        ada::PluginDialog dlg(pcfg);
+        CHECK(dlg.isBusy());
+        CHECK(waitFor([&]() { return !dlg.isBusy(); }));
+        const QString out = dlg.outputText();
+        CHECK(out.contains(QStringLiteral("\u4e2d\u6587\u63d2\u4ef6")));
+        CHECK(out.contains(QStringLiteral("/tmp/\u8def\u5f84")));
+        CHECK(!out.contains(QChar(0xFFFD)));
+        CHECK(!out.contains(QLatin1Char('\x1b')));
+        CHECK(!out.contains(QStringLiteral("[32m")));
+        QListWidget *plist = dlg.findChild<QListWidget *>();
+        CHECK(plist != nullptr);
+        CHECK(plist->count() == 1);
+    }
+
+    // Application icon provides small titlebar sizes.
+    {
+        const QIcon icon = ada::appIcon();
+        CHECK(!icon.isNull());
+        bool hasSmall = false;
+        for (const QSize &sz : icon.availableSizes()) {
+            if (sz.width() == 16 || sz.width() == 24 || sz.width() == 32)
+                hasSmall = true;
+        }
+        CHECK(hasSmall);
+    }
+
+    // Settings dialog fields and branch dialog listing.
+    {
+        ada::SettingsDialog dlg(cfg);
+        QLineEdit *piEdit = dlg.findChild<QLineEdit *>(QStringLiteral("piCommand"));
+        CHECK(piEdit != nullptr);
+        CHECK(piEdit->text() == cfg.piCommand);
+        QSpinBox *fs = dlg.findChild<QSpinBox *>(QStringLiteral("fontSize"));
+        CHECK(fs != nullptr);
+        CHECK(fs->value() == cfg.fontSize);
+        QComboBox *lang = dlg.findChild<QComboBox *>(QStringLiteral("language"));
+        CHECK(lang != nullptr);
+        CHECK(lang->count() == 2);
+        QComboBox *themeCombo = dlg.findChild<QComboBox *>(QStringLiteral("theme"));
+        CHECK(themeCombo != nullptr);
+        CHECK(themeCombo->count() == 3);
+        CHECK(themeCombo->findData(QStringLiteral("system")) >= 0);
+        CHECK(themeCombo->findData(QStringLiteral("light")) >= 0);
+        CHECK(themeCombo->findData(QStringLiteral("dark")) >= 0);
+
+        const QString branchPath = dir.filePath(QStringLiteral("sessions/--tmp--/branches.jsonl"));
+        QDir().mkpath(QFileInfo(branchPath).absolutePath());
+        QFile bf(branchPath);
+        CHECK(bf.open(QIODevice::WriteOnly | QIODevice::Text));
+        QTextStream bout(&bf);
+        bout << "{\"type\":\"session\",\"version\":3,\"id\":\"bs\",\"cwd\":\"/tmp\"}\n";
+        bout << "{\"type\":\"message\",\"id\":\"u1\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"root\"}}\n";
+        bout << "{\"type\":\"message\",\"id\":\"a1\",\"parentId\":\"u1\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"root answer\"}]}}\n";
+        bout << "{\"type\":\"message\",\"id\":\"u2a\",\"parentId\":\"a1\",\"message\":{\"role\":\"user\",\"content\":\"branch A\"}}\n";
+        bout << "{\"type\":\"message\",\"id\":\"a2a\",\"parentId\":\"u2a\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"answer A\"}]}}\n";
+        bout << "{\"type\":\"message\",\"id\":\"u2b\",\"parentId\":\"a1\",\"message\":{\"role\":\"user\",\"content\":\"branch B\"}}\n";
+        bout << "{\"type\":\"message\",\"id\":\"a2b\",\"parentId\":\"u2b\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"answer B\"}]}}\n";
+        bf.close();
+        ada::BranchDialog bd(branchPath);
+        QListWidget *blist = bd.findChild<QListWidget *>();
+        CHECK(blist != nullptr);
+        CHECK(blist->count() == 2);
+    }
+
+    // Forked session: --fork creates a new session and emits forkFinished.
+    {
+        const QString srcPath = makeSession(dir.filePath(QStringLiteral("sessions/--tmp--/fork-src.jsonl")));
+        ada::ChatTab forkTab(cfg, srcPath);
+        forkTab.setForkSource(srcPath, true);
+        QString forkOld;
+        QString forkNew;
+        bool forkDelete = false;
+        QObject::connect(&forkTab, &ada::ChatTab::forkFinished, &forkTab,
+                         [&](const QString &oldPath, const QString &newPath, bool del) {
+            forkOld = oldPath;
+            forkNew = newPath;
+            forkDelete = del;
+        });
+        forkTab.resize(600, 400);
+        forkTab.show();
+        forkTab.start();
+        CHECK(waitFor([&]() { return !forkNew.isEmpty(); }));
+        CHECK(forkOld == srcPath);
+        CHECK(forkNew != srcPath);
+        CHECK(forkNew.endsWith(QStringLiteral(".fork.jsonl")));
+        CHECK(forkDelete);
+        CHECK(QFileInfo::exists(forkNew));
+        forkTab.stop();
+    }
+
+    // Lazy history tool cards: merging, on-demand JSONL hydration, tiered preview,
+    // error auto-expansion, collapse-all preference persistence.
+    {
+        const QString lazyPath = dir.filePath(QStringLiteral("sessions/--tmp--/lazy-tool.jsonl"));
+        QDir().mkpath(QFileInfo(lazyPath).absolutePath());
+        const QString bigResult = QString(10000, QLatin1Char('B')) + QStringLiteral("HISTORY_END");
+        QFile lf(lazyPath);
+        CHECK(lf.open(QIODevice::WriteOnly | QIODevice::Text));
+        QTextStream lout(&lf);
+        lout << "{\"type\":\"session\",\"version\":3,\"id\":\"lazy-sess\",\"cwd\":\"/tmp\"}\n";
+        lout << "{\"type\":\"message\",\"id\":\"u1\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"hello lazy\"}}\n";
+        lout << "{\"type\":\"message\",\"id\":\"a1\",\"parentId\":\"u1\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"secret history thought\"},{\"type\":\"toolCall\",\"id\":\"call_h1\",\"name\":\"bash\",\"arguments\":{\"command\":\"echo hi\"}}]}}\n";
+        lout << "{\"type\":\"message\",\"id\":\"tr1\",\"parentId\":\"a1\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"call_h1\",\"toolName\":\"bash\",\"isError\":false,\"durationMs\":12,\"content\":[{\"type\":\"text\",\"text\":\"" << bigResult << "\"}]}}\n";
+        lout << "{\"type\":\"message\",\"id\":\"a2\",\"parentId\":\"tr1\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"toolCall\",\"id\":\"call_h2\",\"name\":\"bash\",\"arguments\":{\"command\":\"bad\"}}]}}\n";
+        lout << "{\"type\":\"message\",\"id\":\"tr2\",\"parentId\":\"a2\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"call_h2\",\"toolName\":\"bash\",\"isError\":true,\"durationMs\":5,\"content\":[{\"type\":\"text\",\"text\":\"history error\"}]}}\n";
+        lout << "{\"type\":\"message\",\"id\":\"a3\",\"parentId\":\"tr2\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"final response\"}]}}\n";
+        lf.close();
+
+        ada::ChatTab lazyTab(cfg, lazyPath);
+        lazyTab.resize(900, 600);
+        lazyTab.show();
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 80);
+        ada::ChatMessagePtr normalCard;
+        ada::ChatMessagePtr errorCard;
+        ada::ChatMessagePtr thinkMsg;
+        ada::ChatMessagePtr finalMsg;
+        for (int i = 0; i < lazyTab.chatList()->size(); ++i) {
+            auto m = lazyTab.chatList()->at(i);
+            if (!m)
+                continue;
+            if (m->role == ada::MsgRole::Tool && m->toolCallId == QStringLiteral("call_h1"))
+                normalCard = m;
+            if (m->role == ada::MsgRole::Tool && m->toolCallId == QStringLiteral("call_h2"))
+                errorCard = m;
+            if (m->role == ada::MsgRole::Assistant && m->thinkingLength > 0)
+                thinkMsg = m;
+            if (m->role == ada::MsgRole::Assistant && m->textLength == QStringLiteral("final response").size())
+                finalMsg = m;
+        }
+        CHECK(normalCard != nullptr);
+        CHECK(errorCard != nullptr);
+        CHECK(thinkMsg != nullptr);
+        CHECK(finalMsg != nullptr);
+        CHECK(normalCard->toolName == QStringLiteral("bash"));
+        CHECK(normalCard->toolHasCall && normalCard->toolHasResult);
+        CHECK(normalCard->toolCallBody.isEmpty());
+        CHECK(normalCard->toolResultBody.isEmpty());
+        CHECK(normalCard->lazyToolCall.pending);
+        CHECK(normalCard->lazyToolResult.pending);
+        CHECK(normalCard->toolCallLength == QStringLiteral("echo hi").size());
+        CHECK(normalCard->toolResultLength == bigResult.size());
+        CHECK(!normalCard->toolExpanded);
+        CHECK(errorCard->toolError);
+        CHECK(errorCard->toolExpanded);
+        CHECK(thinkMsg->thinking.isEmpty());
+        CHECK(thinkMsg->lazyThinking.pending);
+        CHECK(thinkMsg->thinkingExpanded == false);
+        CHECK(finalMsg->text == QStringLiteral("final response"));
+
+        // Expanded normal tool card hydrates its call/result from JSONL.
+        int normalRow = lazyTab.chatList()->indexOf(normalCard);
+        CHECK(normalRow >= 0);
+        lazyTab.chatView()->scrollToRow(normalRow);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 80);
+        ada::MessageBubble *normalBubble = nullptr;
+        for (ada::MessageBubble *b : lazyTab.chatView()->viewport()->findChildren<ada::MessageBubble *>()) {
+            if (b->message() == normalCard) {
+                normalBubble = b;
+                break;
+            }
+        }
+        CHECK(normalBubble != nullptr);
+        QToolButton *normalToggle = normalBubble->findChild<QToolButton *>(QStringLiteral("toolToggle"));
+        CHECK(normalToggle != nullptr);
+        normalToggle->click();
+        CHECK(waitFor([&]() {
+            return normalCard->toolCallBody == QStringLiteral("echo hi") &&
+                   normalCard->toolResultBody == bigResult;
+        }));
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 80);
+        bool sawCallHeader = false;
+        bool sawResultHeader = false;
+        bool sawEndMarker = false;
+        for (QLabel *l : normalBubble->findChildren<QLabel *>()) {
+            if (l->text().contains(QStringLiteral("调用:")))
+                sawCallHeader = true;
+            if (l->text().contains(QStringLiteral("结果:")))
+                sawResultHeader = true;
+            if (l->text().contains(QStringLiteral("HISTORY_END")))
+                sawEndMarker = true;
+        }
+        CHECK(sawCallHeader);
+        CHECK(sawResultHeader);
+        CHECK(!sawEndMarker);
+        QToolButton *normalMore = normalBubble->findChild<QToolButton *>(QStringLiteral("toolMore"));
+        CHECK(normalMore != nullptr);
+        CHECK(normalMore->isVisible());
+        normalMore->click();
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 80);
+        sawEndMarker = false;
+        for (QLabel *l : normalBubble->findChildren<QLabel *>()) {
+            if (l->text().contains(QStringLiteral("HISTORY_END")))
+                sawEndMarker = true;
+        }
+        CHECK(sawEndMarker);
+
+        const QString md = lazyTab.conversationMarkdown();
+        CHECK(!md.contains(QStringLiteral("call_h1")));
+        CHECK(md.contains(QStringLiteral("调用:")));
+        CHECK(md.contains(QStringLiteral("结果:")));
+        CHECK(md.contains(QStringLiteral("HISTORY_END")));
+
+        // "全部折叠" button sits left of Compact and persists per-session mode.
+        QPushButton *collapseBtn = nullptr;
+        for (QPushButton *b : lazyTab.findChildren<QPushButton *>()) {
+            if (b->text().contains(QStringLiteral("全部折叠")))
+                collapseBtn = b;
+        }
+        CHECK(collapseBtn != nullptr);
+        collapseBtn->click();
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 80);
+        CHECK(normalCard->toolExpanded == false);
+        CHECK(errorCard->toolExpanded == false);
+        CHECK(thinkMsg->thinkingExpanded == false);
+        CHECK(lazyTab.foldMode() == QStringLiteral("collapsed"));
+        CHECK(lazyTab.config().sessionFoldMode(lazyPath) == QStringLiteral("collapsed"));
+
+        // Reopen with the persisted preference: error result stays collapsed.
+        ada::AppConfig collapsedCfg = lazyTab.config();
+        ada::ChatTab collapsedTab(collapsedCfg, lazyPath);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 80);
+        CHECK(collapsedTab.foldMode() == QStringLiteral("collapsed"));
+        bool sawCollapsedError = false;
+        for (int i = 0; i < collapsedTab.chatList()->size(); ++i) {
+            auto m = collapsedTab.chatList()->at(i);
+            if (m && m->role == ada::MsgRole::Tool && m->toolCallId == QStringLiteral("call_h2")) {
+                sawCollapsedError = true;
+                CHECK(m->toolError);
+                CHECK(!m->toolExpanded);
+            }
+        }
+        CHECK(sawCollapsedError);
     }
 
     // History session: virtual view must show the last row fully when scrolled to bottom.
@@ -111,6 +638,23 @@ int main(int argc, char **argv)
         const QRect r = hist.chatView()->rowViewportRect(hist.chatList()->size() - 1);
         CHECK(r.isValid());
         CHECK(r.bottom() <= hist.chatView()->viewport()->height());
+    }
+
+    // Deferred history load shows a loading page and reveals the chat view afterwards.
+    {
+        ada::ChatTab deferred(cfg, histPath, nullptr, true);
+        deferred.resize(900, 600);
+        deferred.show();
+        CHECK(deferred.isHistoryLoading());
+        QLabel *loadingLabel = deferred.findChild<QLabel *>(QStringLiteral("historyLoadingLabel"));
+        CHECK(loadingLabel != nullptr);
+        CHECK(loadingLabel->text().contains(QStringLiteral("加载")));
+        CHECK(deferred.chatList()->size() == 0);
+        CHECK(waitFor([&]() {
+            return !deferred.isHistoryLoading() && deferred.chatList()->size() >= 2;
+        }, 2000));
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+        CHECK(deferred.chatView()->isVisible());
     }
 
     // Clicking a session row must open it (regression: double-click/single-click).
@@ -144,7 +688,121 @@ int main(int argc, char **argv)
         auto *opened = qobject_cast<ada::ChatTab *>(tabs->currentWidget());
         CHECK(opened != nullptr);
         CHECK(opened->sessionPath() == histPath);
+
+        // Runtime language switch retranslates sidebar and open tabs.
+        QLineEdit *search = nullptr;
+        for (QLineEdit *le : mw.findChildren<QLineEdit *>()) {
+            if (le->placeholderText().contains(QStringLiteral("搜索")) ||
+                le->placeholderText().contains(QStringLiteral("Search")))
+                search = le;
+        }
+        CHECK(search != nullptr);
+        mw.setLanguage(QStringLiteral("en"));
+        CHECK(search->placeholderText() == QStringLiteral("Search sessions…"));
+        CHECK(mw.windowTitle().contains(QStringLiteral("Paipai AI Assistant")));
+        CHECK(tabs->tabText(tabs->currentIndex()) == opened->title());
+        mw.setLanguage(QStringLiteral("zh"));
+        CHECK(search->placeholderText() == QStringLiteral("搜索会话…"));
+        CHECK(mw.windowTitle().contains(QStringLiteral("派派AI助手")));
+        // Regression: initial sidebar New/Refresh icons must be present before any theme switch.
+        {
+            bool newIcon = false;
+            bool refreshIcon = false;
+            for (QPushButton *b : mw.findChildren<QPushButton *>()) {
+                if (b->text().contains(QStringLiteral("新建")))
+                    newIcon = !b->icon().isNull();
+                if (b->text().contains(QStringLiteral("刷新")))
+                    refreshIcon = !b->icon().isNull();
+            }
+            CHECK(newIcon);
+            CHECK(refreshIcon);
+        }
+        // Language is a submenu of View; Plugins moved into Settings.
+        bool foundSessionTop = false;
+        bool foundLanguageTop = false;
+        bool foundLanguageSub = false;
+        bool foundPluginAction = false;
+        bool foundViewMenu = false;
+        bool foundSettingsMenu = false;
+        for (QAction *a : mw.menuBar()->actions()) {
+            const QString t = a->text();
+            if (t == QStringLiteral("会话") || t == QStringLiteral("Session"))
+                foundSessionTop = true;
+            if (t.contains(QStringLiteral("语言")))
+                foundLanguageTop = true;
+            if (QMenu *menu = a->menu()) {
+                if (t.contains(QStringLiteral("视图"))) {
+                    foundViewMenu = true;
+                    for (QAction *sub : menu->actions()) {
+                        if (sub->menu() && sub->text().contains(QStringLiteral("语言")))
+                            foundLanguageSub = true;
+                    }
+                }
+                if (t.contains(QStringLiteral("设置"))) {
+                    foundSettingsMenu = true;
+                    for (QAction *sub : menu->actions()) {
+                        if (sub->text().contains(QStringLiteral("插件")))
+                            foundPluginAction = true;
+                    }
+                }
+            }
+        }
+        CHECK(foundViewMenu);
+        CHECK(foundSettingsMenu);
+        CHECK(foundLanguageSub);
+        CHECK(!foundLanguageTop);
+        CHECK(!foundSessionTop);
+        CHECK(foundPluginAction);
+        bool pluginButton = false;
+        for (QPushButton *b : mw.findChildren<QPushButton *>()) {
+            if (b->text().contains(QStringLiteral("插件")))
+                pluginButton = true;
+        }
+        CHECK(!pluginButton);
+
+        // Theme submenu, runtime switching, icons and persistence.
+        bool foundThemeSub = false;
+        for (QAction *a : mw.menuBar()->actions()) {
+            if (a->menu() && a->text().contains(QStringLiteral("视图"))) {
+                for (QAction *sub : a->menu()->actions()) {
+                    if (sub->menu() && sub->text().contains(QStringLiteral("主题")))
+                        foundThemeSub = true;
+                }
+            }
+        }
+        CHECK(foundThemeSub);
+        CHECK(mw.findChild<QPushButton *>() != nullptr);
+        bool hasIconButton = false;
+        for (QPushButton *b : mw.findChildren<QPushButton *>()) {
+            if (!b->icon().isNull())
+                hasIconButton = true;
+        }
+        CHECK(hasIconButton);
+        mw.setTheme(QStringLiteral("dark"));
+        CHECK(mw.theme() == QStringLiteral("dark"));
+        CHECK(ada::isDarkTheme());
+        CHECK(QApplication::palette().color(QPalette::Window) == ada::themeColors().window);
+        CHECK(!opened->findChildren<QPushButton *>().isEmpty());
+        for (QPushButton *b : opened->findChildren<QPushButton *>()) {
+            if (b->text().contains(QStringLiteral("压缩")))
+                CHECK(!b->icon().isNull());
+            if (b->text().contains(QStringLiteral("终端")))
+                CHECK(!b->icon().isNull());
+        }
+        mw.setTheme(QStringLiteral("light"));
+        CHECK(mw.theme() == QStringLiteral("light"));
+        CHECK(!ada::isDarkTheme());
+        CHECK(QApplication::palette().color(QPalette::Window) == ada::themeColors().window);
+
+        QSplitter *splitter = mw.findChild<QSplitter *>();
+        CHECK(splitter != nullptr);
+        splitter->setSizes({300, 700});
         mw.close();
+        ada::AppConfig saved;
+        saved.load();
+        CHECK(!saved.splitterSizes.isEmpty());
+        CHECK(saved.splitterSizes.contains(QLatin1Char(',')));
+        CHECK(saved.theme == QStringLiteral("light"));
     }
 
     tab.stop();

@@ -7,30 +7,41 @@
 #include "core/session_history.h"
 #include "core/session_state.h"
 
-#include <QElapsedTimer>
+#include <QHash>
 #include <QJsonObject>
+#include <QMap>
+#include <QPointer>
+#include <QStringList>
+#include <QVector>
 #include <QWidget>
 
 #include <memory>
 #include <vector>
 
+class QCheckBox;
+class QComboBox;
+class QDialog;
 class QHBoxLayout;
 class QLabel;
+class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
 class QTimer;
+class QProgressBar;
+class QStackedWidget;
 class QWidget;
 
 namespace ada {
 
-class BashPanel;
+class ClipboardHistory;
 class VirtualChatView;
 
 class ChatTab : public QWidget {
     Q_OBJECT
 public:
     explicit ChatTab(const AppConfig &config, const QString &sessionPath = QString(),
-                     QWidget *parent = nullptr);
+                     QWidget *parent = nullptr, bool deferHistoryLoad = false,
+                     const QString &initialTitle = QString());
     ~ChatTab() override;
 
     void start();
@@ -39,17 +50,49 @@ public:
 
     QString title() const { return m_title; }
     QString sessionPath() const { return m_sessionPath; }
+    const AppConfig &config() const { return m_config; }
     bool isAgentRunning() const { return m_state && m_state->isRunning(); }
     bool isProcessRunning() const { return m_rpc && m_rpc->isRunning(); }
     ChatList *chatList() const { return m_list; }
     VirtualChatView *chatView() const { return m_chat; }
     void sendPrompt();
+    void sendFollowUp();
+    void compactContext();
+    void clearQueuedMessages();
+    void collapseAll();
+    QString foldMode() const { return m_foldMode; }
+    bool isHistoryLoading() const { return m_historyLoading; }
+    QString sessionWorkingDirectory() const;
+    bool openTerminal();
+    void abortAndClearQueue();
     void loadHistoryTail();
+    void setHistoryLoading(bool loading);
+    void beginDeferredHistoryLoad();
+    void loadNextHistoryChunk();
     void renameSession(const QString &name);
     void setPromptText(const QString &text);
+    QString promptText() const;
     void restartPi();
+    void retranslateUi();
+    void updateIcons();
     bool addAttachment(const QString &path, QString *errorOut = nullptr);
     int attachmentCount() const { return static_cast<int>(m_attachments.size()); }
+    QString conversationMarkdown() const;
+    void openFindBar();
+    int findInChat(const QString &text);
+    void findNext();
+    void findPrevious();
+    int findMatchCount() const { return m_findMatches.size(); }
+    int currentFindRow() const;
+    QString extensionStatusText() const;
+    QString extensionWidgetText() const;
+    int pendingExtensionDialogCount() const;
+    QStringList steeringQueue() const { return m_state ? m_state->steeringQueue : QStringList(); }
+    QStringList followUpQueue() const { return m_state ? m_state->followUpQueue : QStringList(); }
+
+    void setClipboardHistory(ClipboardHistory *history) { m_clipHistory = history; }
+    void setForkSource(const QString &sourcePath, bool deleteOld);
+    bool isForking() const { return !m_forkSource.isEmpty(); }
 
 signals:
     void titleChanged(const QString &title);
@@ -58,6 +101,12 @@ signals:
     void notifyMessage(const QString &message, const QString &type);
     void requestCloseTab(ChatTab *tab);
     void sessionRenamed(const QString &path, const QString &name);
+    void configChanged();
+    void extensionStatusChanged(const QString &text);
+    void forkFinished(const QString &sourcePath, const QString &newPath,
+                      bool deleteOld);
+    void exportMarkdownRequested();
+    void copyMarkdownRequested();
 
 protected:
     bool eventFilter(QObject *obj, QEvent *event) override;
@@ -68,60 +117,143 @@ private slots:
     void onLoadOlder();
     void onSendClicked();
     void onAbortClicked();
-    void onBashRunRequested(const QString &command, bool excludeFromContext);
-    void onBashAbortRequested();
     void onProcessExited(bool normal, int exitCode);
+    void onModelChanged(int index);
+    void onThinkingChanged(int index);
+    void onAutoCompactionToggled(bool checked);
+    void onAutoRetryToggled(bool checked);
 
 private:
+    struct ModelItem {
+        QString provider;
+        QString id;
+        QString name;
+    };
+
     void buildUi();
     void startPi(const QString &sessionPath);
     void requestState();
+    void requestModels();
+    void requestThinkingLevels();
+    void requestStats();
+    void requestCommands();
     void onEvent(const QJsonObject &record);
     void handleExtensionUiRequest(const QJsonObject &record);
     void handleAssistantMessageEnd(const QJsonObject &message);
     void updateStreamMessage();
     void updateUi();
+    void syncToolbarControls();
     void refreshTitle();
     void appendSystemMessage(const QString &text, bool error = false);
-    ChatMessagePtr convertHistoryItem(const std::shared_ptr<HistoryItem> &item);
-    void updateBashFromResponse(const QString &requestId, const PiRpc::Response &resp);
+    ChatMessagePtr convertHistoryItem(const HistoryItemPtr &item);
+    ChatMessagePtr appendOrMergeToolMessage(const ChatMessagePtr &msg);
+    ChatMessagePtr findPendingToolCard() const;
+    void mergeToolCardData(const ChatMessagePtr &target, const ChatMessagePtr &source);
+    void handleHistoryItems(const QVector<HistoryItemPtr> &items, bool prepend);
+    bool expandErrorsByDefault() const { return m_foldMode != QLatin1String("collapsed"); }
     void sendExtensionResponse(const QString &id, const QJsonObject &payload);
+    void sendInput(bool followUp);
+    void updateQueueUi();
+    void restoreQueueFromResponse(const QJsonObject &data);
+    void updateFindUi();
+    void updateExtensionWidgetUi();
+    void cancelPendingExtensionDialogs();
     void addFileReference(const QString &path);
     void rebuildAttachmentChips();
     void clearAttachments();
     void removeAttachment(int index);
     void insertComposerText(const QString &text);
+    void historyRecord(const QString &text);
+    void historyPrev();
+    void historyNext();
+    bool tryCompleteCommand();
+    void showPasteMenu();
+    void openForkState(const QJsonObject &data);
 
     AppConfig m_config;
-    std::shared_ptr<SessionState> m_state;
+    std::unique_ptr<SessionState> m_state;
     PiRpc *m_rpc = nullptr;
     ChatList *m_list = nullptr;
     VirtualChatView *m_chat = nullptr;
-    BashPanel *m_bash = nullptr;
+    QStackedWidget *m_chatStack = nullptr;
+    QWidget *m_loadingPage = nullptr;
+    QLabel *m_loadingLabel = nullptr;
+    QProgressBar *m_loadingProgress = nullptr;
     QPlainTextEdit *m_composer = nullptr;
     QWidget *m_attachBar = nullptr;
     QHBoxLayout *m_attachLayout = nullptr;
     std::vector<Attachment> m_attachments;
     QPushButton *m_sendButton = nullptr;
     QPushButton *m_abortButton = nullptr;
+    QPushButton *m_imageButton = nullptr;
+    QPushButton *m_fileButton = nullptr;
+    QPushButton *m_pasteButton = nullptr;
+    QPushButton *m_clearButton = nullptr;
+    QPushButton *m_followUpButton = nullptr;
+    QPushButton *m_collapseAllButton = nullptr;
+    QPushButton *m_compactButton = nullptr;
+    QPushButton *m_findButton = nullptr;
+    QPushButton *m_terminalButton = nullptr;
+    QWidget *m_queueBar = nullptr;
+    QLabel *m_queueLabel = nullptr;
+    QPushButton *m_clearQueueButton = nullptr;
+    QWidget *m_extensionWidgetBar = nullptr;
+    QLabel *m_extensionWidgetLabel = nullptr;
+    QWidget *m_findBar = nullptr;
+    QLineEdit *m_findEdit = nullptr;
+    QLabel *m_findLabel = nullptr;
+    QPushButton *m_findPrevButton = nullptr;
+    QPushButton *m_findNextButton = nullptr;
+    QPushButton *m_findCloseButton = nullptr;
+    QComboBox *m_modelCombo = nullptr;
+    QComboBox *m_thinkingCombo = nullptr;
+    QCheckBox *m_autoCompactCheck = nullptr;
+    QCheckBox *m_autoRetryCheck = nullptr;
     QLabel *m_statusLabel = nullptr;
+    QLabel *m_statsLabel = nullptr;
+    QLabel *m_cwdLabel = nullptr;
     QLabel *m_modelLabel = nullptr;
     QLabel *m_thinkingLabel = nullptr;
-    QLabel *m_cwdLabel = nullptr;
+
+    QVector<ModelItem> m_models;
+    QStringList m_thinkingLevels;
+    QStringList m_commandNames;
+    bool m_populatingControls = false;
+
+    QStringList m_inputHistory;
+    int m_historyPos = 0;
+    QString m_historyDraft;
+
+    ClipboardHistory *m_clipHistory = nullptr;
 
     QString m_sessionPath;
-    QString m_title = QStringLiteral("新会话");
+    QString m_initialTitle;
+    QString m_title;
     QString m_titleOverride;
+    QString m_forkSource;
+    bool m_deleteForkSource = false;
     std::unique_ptr<HistoryCursor> m_history;
     std::shared_ptr<ChatMessage> m_streamMessage;
+    QString m_lastStreamText;
+    QString m_lastStreamThinking;
     bool m_loadingOlder = false;
     bool m_loadingHistory = false;
+    bool m_historyLoading = false;
+    int m_historyLoadItems = 0;
     bool m_closing = false;
     bool m_sendPending = false;
 
-    QString m_bashRequestId;
-    QElapsedTimer m_bashTimer;
+    QVector<int> m_findMatches;
+    int m_findIndex = -1;
+    QMap<QString, QString> m_extensionStatuses;
+    QMap<QString, QStringList> m_extensionWidgets;
+    QVector<QPointer<QDialog>> m_extensionDialogs;
+
     QTimer *m_streamTimer = nullptr;
+    bool m_compactPending = false;
+    QString m_foldMode = QStringLiteral("errors");
+    QHash<QString, ChatMessagePtr> m_toolCards;
+    QHash<QString, qint64> m_toolStartMs;
 };
 
 } // namespace ada

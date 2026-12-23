@@ -13,7 +13,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake pkg-config \
-            qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins libgl1-mesa-dev python3
+            qt6-base-dev qt6-base-dev-tools qt6-svg-dev qt6-qpa-plugins \
+            libgl1-mesa-dev python3
       - name: Configure and build
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DADA_BUILD_TESTS=ON
@@ -37,7 +38,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake pkg-config \
-            qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins libgl1-mesa-dev python3 dpkg-dev
+            qt6-base-dev qt6-base-dev-tools qt6-svg-dev qt6-qpa-plugins \
+            libgl1-mesa-dev python3 dpkg-dev
       - name: Build tgz, deb, rpm
         run: packaging/build-packages.sh
       - name: Upload packages
@@ -45,3 +47,38 @@ jobs:
         with:
           name: paipai-ai-assistant-packages
           path: dist/*
+
+  package-smoke:
+    needs: packages
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: paipai-ai-assistant-packages
+          path: dist
+      - name: Install runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qt6-qpa-plugins libqt6widgets6 libqt6svg6 qt6-svg-plugins libgl1-mesa-dev python3
+      - name: Smoke test tar.gz package
+        run: |
+          mkdir -p /tmp/smoke
+          tar -xzf dist/paipai-ai-assistant-*.tar.gz -C /tmp/smoke
+          BIN=$(find /tmp/smoke -type f -path '*/usr/bin/paipai-ai-assistant' | head -1)
+          test -x "$BIN"
+          ! ldd "$BIN" | grep -q 'not found'
+          set +e
+          QT_QPA_PLATFORM=offscreen timeout 3s "$BIN"
+          rc=$?
+          set -e
+          test "$rc" -eq 124
+      - name: Smoke test .deb package
+        run: |
+          sudo apt-get install -y ./dist/paipai-ai-assistant_*.deb
+          test -x /usr/bin/paipai-ai-assistant
+          set +e
+          QT_QPA_PLATFORM=offscreen timeout 3s /usr/bin/paipai-ai-assistant
+          rc=$?
+          set -e
+          test "$rc" -eq 124

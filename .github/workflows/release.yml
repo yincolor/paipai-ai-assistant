@@ -17,8 +17,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake pkg-config \
-            qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins libgl1-mesa-dev \
-            python3 dpkg-dev
+            qt6-base-dev qt6-base-dev-tools qt6-svg-dev qt6-qpa-plugins \
+            libgl1-mesa-dev python3 dpkg-dev
       - name: Configure and build
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DADA_BUILD_TESTS=ON

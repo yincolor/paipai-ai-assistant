@@ -5,6 +5,8 @@
 #include <QJsonArray>
 #include <QJsonValue>
 
+#include <utility>
+
 namespace ada {
 
 void SessionState::reset()
@@ -12,6 +14,8 @@ void SessionState::reset()
     status = AgentStatus::Idle;
     aborted = false;
     compacting = false;
+    autoCompaction = true;
+    autoRetry = true;
     modelId.clear();
     provider.clear();
     sessionFile.clear();
@@ -21,6 +25,8 @@ void SessionState::reset()
     lastError.clear();
     streamText.clear();
     streamThinking.clear();
+    steeringQueue.clear();
+    followUpQueue.clear();
     m_blocks.clear();
 }
 
@@ -61,6 +67,10 @@ void SessionState::updateFromStateData(const QJsonObject &data)
         sessionName = data.value(QStringLiteral("sessionName")).toString();
     if (data.contains(QStringLiteral("isCompacting")))
         compacting = data.value(QStringLiteral("isCompacting")).toBool();
+    if (data.contains(QStringLiteral("autoCompactionEnabled")))
+        autoCompaction = data.value(QStringLiteral("autoCompactionEnabled")).toBool();
+    if (data.contains(QStringLiteral("autoRetryEnabled")))
+        autoRetry = data.value(QStringLiteral("autoRetryEnabled")).toBool();
     if (data.value(QStringLiteral("isStreaming")).toBool())
         status = AgentStatus::Running;
     else if (status == AgentStatus::Running)
@@ -93,9 +103,26 @@ void SessionState::extractMessageContent(const QJsonObject &message,
         }
     }
     if (text)
-        *text = t;
+        *text = std::move(t);
     if (thinking)
-        *thinking = th;
+        *thinking = std::move(th);
+}
+
+static QStringList jsonStringList(const QJsonValue &value)
+{
+    QStringList out;
+    if (value.isArray()) {
+        const QJsonArray arr = value.toArray();
+        for (const QJsonValue &v : arr) {
+            if (v.isString())
+                out << v.toString();
+            else if (v.isObject())
+                out << compactJson(v);
+        }
+    } else if (value.isString()) {
+        out << value.toString();
+    }
+    return out;
 }
 
 void SessionState::handleEvent(const QJsonObject &record)
@@ -162,10 +189,27 @@ void SessionState::handleEvent(const QJsonObject &record)
             extractMessageContent(msg, &streamText, &streamThinking);
             m_blocks.clear();
         }
+    } else if (type == QLatin1String("queue_update")) {
+        if (record.contains(QStringLiteral("steering")))
+            steeringQueue = jsonStringList(record.value(QStringLiteral("steering")));
+        if (record.contains(QStringLiteral("followUp")))
+            followUpQueue = jsonStringList(record.value(QStringLiteral("followUp")));
     } else if (type == QLatin1String("thinking_level_changed")) {
-        const QString lvl = record.value(QStringLiteral("thinkingLevel")).toString();
+        QString lvl = record.value(QStringLiteral("level")).toString();
+        if (lvl.isEmpty())
+            lvl = record.value(QStringLiteral("thinkingLevel")).toString();
         if (!lvl.isEmpty())
             thinkingLevel = lvl;
+    } else if (type == QLatin1String("session_info_changed")) {
+        if (record.contains(QStringLiteral("name")))
+            sessionName = record.value(QStringLiteral("name")).toString();
+    } else if (type == QLatin1String("compaction_start")) {
+        compacting = true;
+    } else if (type == QLatin1String("compaction_end")) {
+        compacting = false;
+        const QString em = record.value(QStringLiteral("errorMessage")).toString();
+        if (!em.isEmpty())
+            lastError = em;
     } else if (type == QLatin1String("model_change") || type == QLatin1String("model_changed")) {
         const QString id = record.value(QStringLiteral("modelId")).toString();
         const QString p = record.value(QStringLiteral("provider")).toString();
@@ -179,6 +223,16 @@ void SessionState::handleEvent(const QJsonObject &record)
                 modelId = model.value(QStringLiteral("id")).toString();
             if (model.contains(QStringLiteral("provider")))
                 provider = model.value(QStringLiteral("provider")).toString();
+        }
+    } else if (type == QLatin1String("auto_retry_start")) {
+        const QString em = record.value(QStringLiteral("errorMessage")).toString();
+        if (!em.isEmpty())
+            lastError = em;
+    } else if (type == QLatin1String("auto_retry_end")) {
+        if (!record.value(QStringLiteral("success")).toBool()) {
+            const QString fe = record.value(QStringLiteral("finalError")).toString();
+            if (!fe.isEmpty())
+                lastError = fe;
         }
     } else if (type == QLatin1String("extension_error")) {
         lastError = record.value(QStringLiteral("error")).toString();

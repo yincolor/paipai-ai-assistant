@@ -7,6 +7,8 @@
 #include <QTimer>
 #include <QVector>
 
+#include <memory>
+
 namespace ada {
 
 class MessageBubble;
@@ -19,14 +21,20 @@ public:
 
     ChatList *list() const { return m_list; }
     void scrollToBottom();
+    void scrollToRow(int row);
     bool isStickBottom() const { return m_stickBottom; }
     int visibleBubbleCount() const { return m_widgets.size(); }
     int rowCount() const;
     int cachedRowHeight(int row) const;
+    int cachedHeightEntries() const;
     QRect rowViewportRect(int row) const;
+    void retranslateAll();
+    void relayoutAll();
 
 signals:
     void loadOlderRequested();
+    void exportSessionRequested();
+    void copySessionMarkdownRequested();
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
@@ -34,6 +42,7 @@ protected:
 
 private slots:
     void onMessageAppended(int row);
+    void onMessagesAppended(int firstRow, int count);
     void onAboutToPrepend(int count);
     void onMessagesPrepended(int count);
     void onMessageUpdated(int row);
@@ -44,6 +53,8 @@ private slots:
 
 private:
     int contentWidth() const;
+    int bubbleWidthForRow(int row, int contentWidth) const;
+    int bubbleXForRow(int row, int contentWidth, int bubbleWidth) const;
     int measureRow(int row, int width);
     void rebuildPrefix();
     void recomputeAllHeights();
@@ -55,12 +66,14 @@ private:
     void updateVisible();
     void clearWidgets();
     void updateHeightForRow(int row);
+    void invalidateHeightCache(quint64 msgId);
 
     ChatList *m_list = nullptr;
-    MessageBubble *m_measurer = nullptr;
+    std::unique_ptr<MessageBubble> m_measurer;
     QTimer *m_relayoutTimer = nullptr;
     QVector<int> m_heights;
     QVector<qint64> m_prefix;
+    QHash<quint64, QHash<int, int>> m_heightCache;
     QHash<int, MessageBubble *> m_widgets;
     bool m_stickBottom = true;
     bool m_prepending = false;

@@ -13,7 +13,7 @@
 ### 会话管理与标签页
 - 自动扫描 `~/.pi/agent/sessions`（可用配置项 `session_dir` 覆盖），支持搜索、
   刷新、新建会话。
-- 左侧会话列表**右键菜单**：打开所在目录、重命名会话、删除会话。
+- 左侧会话列表**右键菜单**：打开所在目录、重命名会话、查看分支、置顶、删除会话。
 - 每个会话对应一个独立标签页和独立 `pi` 子进程；关闭标签页或退出应用时停止对应进程。
 - 打开会话时从 JSONL 文件尾部读取最近 30 条消息，向上滚动加载更早 30 条；
   按 `id/parentId` 回溯当前分支，最多加载 300 条，避免长会话内存膨胀。
@@ -27,11 +27,27 @@
   延迟 120ms 合并重算一次，避免每次 resize 事件全量重排导致卡顿/拖影。
 - **自动滚动**：仅在用户位于底部时跟随新消息；打开历史会话/发送消息后自动滚动到底，
   最后一个气泡可以完整显示。
+- **运行中交互**：agent 运行时发送可插入引导消息（steer）或排队后续消息（follow-up）；
+  队列变化实时展示，可清空队列或中止并恢复排队文本到输入框；支持手动压缩上下文。
 - **Markdown**：使用 md4c 解析为 Qt 富文本 HTML，支持标题、列表、引用、代码块、
   表格、链接、分隔线；链接可点击，文本可选中复制。
-- **思考过程 / 工具气泡**：默认折叠，展开时才创建完整内容，收起时释放大文本布局。
-- **实时流式更新**：合并 25ms 内的事件刷新当前助手气泡，不重复创建气泡。
-- **bash 面板**：每会话底部可折叠面板，支持执行/中止 bash 命令并查看输出。
+- **思考过程 / 工具气泡**：按 `toolCallId` 将工具调用与结果合并为一张卡片，标题显示
+  `工具调用 (执行中/已完成/失败) 12ms (N字)`；展开后以“调用:/结果:”合并文本显示。
+  折叠时界面不保留正文 QLabel，展开时才创建、收起即销毁。
+- **分级渲染**：思考过程、工具调用/结果展开后先渲染前 4 KB，并提供“显示全部”按钮，
+  避免超大输出一次性撑开 QLabel；错误工具结果默认自动展开并用红色标记。
+- **统一折叠**：对话顶部“压缩”左侧提供“全部折叠”按钮；每个会话的折叠偏好持久化到
+  `session_fold_prefs`（默认 `errors`：仅错误结果展开，或 `collapsed`：全部折叠）。
+- **懒加载历史**：历史会话从 JSONL 只加载条目元数据、长度和摘要，正文在虚拟列表测量到
+  该行或展开时才按 `entry id`/文件偏移从 JSONL 读取；打开会话标签时先显示“正在加载会话…”
+  提示页，加载完成后切换到对话区，并批量提交历史消息以减少虚拟列表重复重排。
+- **右键菜单**：消息气泡右键菜单支持“复制所选区域”“复制全文”“复制当前会话为 Markdown”“导出当前会话为 Markdown…”。
+- **主题与气泡区分**：支持明亮 / 暗黑 / 跟随系统主题，运行时切换并保存到配置 `theme`。
+  所有对话气泡统一靠左、取消宽度限制；用户气泡使用绿色系背景与左侧绿色色条（明亮/暗黑分别适配），AI/工具/系统使用左侧角色色条区分，通过 `paintEvent` 自绘，不增加控件。
+- **主题图标**：内置 `assets/icons/light` 与 `assets/icons/dark` 两套 SVG（通过 Qt 资源打包），按钮、菜单、会话右键菜单与对话气泡控件随主题自动切换图标。
+- **实时流式更新**：合并 25–160ms 内的事件刷新当前助手气泡，不重复创建气泡；
+  Markdown 按顶层块增量解析，仅重渲染发生变化的尾部块。
+- **打开终端**：输入框上方“打开终端”按钮，在当前会话工作目录打开系统默认终端（支持 `TERMINAL`、x-terminal-emulator、qterminal、konsole、gnome-terminal、xfce4-terminal、kitty、alacritty、foot、wezterm、xterm）。
 
 ### 输入区与附件
 - 多行输入：`Enter` 发送，`Shift+Enter` 换行。
@@ -41,7 +57,7 @@
 - 清空按钮清空输入内容和附件。
 
 ### 插件 / 扩展管理
-- 左侧栏底部“插件 / 扩展”打开管理窗口。
+- 菜单“设置 → 插件 / 扩展…”打开管理窗口。
 - 通过无 shell 异步 `QProcess` 调用 PI CLI：
   `pi list`、`pi install <source> [-l]`、`pi remove <source> [-l]`、
   `pi update --extensions`。
@@ -49,10 +65,28 @@
 - 安装/卸载前确认并提示第三方代码风险；修改成功后自动重启空闲的 PI 会话，
   运行中的会话提示稍后手动重启。
 
+### 中英文界面
+- 默认根据系统语言自动选择中文或英文，也可使用 `--lang zh` / `--lang en`（支持 `--lang=en`）。
+- 菜单“视图 → 语言 / Language”子菜单可在运行时切换界面语言，并保存到配置项 `language`。
+
+### 会话效率与桌面体验
+- **会话内查找**：`Ctrl+F` 按文本/思考/工具内容查找并跳转到对应消息；支持上一个/下一个。
+- **复制 / 导出 Markdown**：对话气泡右键菜单提供“复制所选区域 / 复制全文 / 复制当前会话为 Markdown / 导出当前会话为 Markdown…”。
+- **分支查看**：按 `parentId` 解析会话 JSONL 树，列出当前/其它分支并只读预览、复制分支 Markdown。
+- **会话排序**：支持最近活动/最近打开/按名称排序，支持右键置顶（★ 标记）。
+- **设置对话框**：配置 `pi_command`、默认工作目录、会话目录、字体大小、界面语言、主题。
+- **设置与主题切换**：支持明亮 / 暗黑 / 跟随系统，运行时立即生效并持久化。
+- **持久化**：窗口尺寸、分栏比例、会话排序与置顶列表。
+- **字体缩放与快捷键**：`Ctrl+=` / `Ctrl+-` / `Ctrl+0`，菜单“设置→快捷键说明”查看全部快捷键。
+
 ### 配置
-- 配置文件：`~/.config/paipai-ai-assistant/config.ini`（兼容旧格式）。
-- 支持 `font_size`、`window_width`、`window_height`、`pi_command`、`cwd`、
-  `model_provider`、`model_id`、`thinking_level`、`last_session_file`、`session_dir`。
+- 当前版本：**v2.0.0**。
+- 配置文件：`~/.config/paipai-ai-assistant/config.ini`（兼容旧 GTK 格式 `[general]`/`[General]`）。
+- 支持 `font_size`、`window_width`、`window_height`、`pi_command`、`cwd`、`language`、
+  `splitter_sizes`、`model_provider`、`model_id`、`thinking_level`、
+  `last_session_file`、`session_dir`、`session_sort`、`pinned_sessions`、`recent_session_files`、
+  `session_fold_prefs`。另有 `[%General]` 中的 `theme`（`system`/`light`/`dark`）、`language`、`font_size` 等。
+- 若配置的会话目录不存在且默认 `~/.pi/agent/sessions` 存在，会自动回退到默认目录。
 
 ## 构建
 
@@ -60,7 +94,7 @@
 
 - CMake ≥ 3.16
 - 支持 C++17 的编译器
-- Qt 6.4+（Widgets）
+- Qt 6.4+（Widgets、Svg）
 - Python 3（仅测试用 fake pi）
 - Linux 桌面环境（X11/Wayland）
 
@@ -68,7 +102,7 @@ Debian/Ubuntu 示例：
 
 ```bash
 sudo apt install build-essential cmake pkg-config \
-  qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins python3
+  qt6-base-dev qt6-base-dev-tools qt6-svg-dev qt6-qpa-plugins python3
 ```
 
 构建与测试：
@@ -96,7 +130,8 @@ src/
   main.cpp
   core/
     config.*            配置读写
-    markdown.*          md4c → HTML
+    i18n.*              中英文翻译 / --lang 解析 / 系统语言检测
+    markdown.*          md4c → HTML（含按块增量解析）
     pi_rpc.*            QProcess JSONL RPC 客户端
     session_state.*     pi 会话状态 / 流式消息块
     session_store.*     会话列表扫描、解析、删除
@@ -105,11 +140,12 @@ src/
     attachments.*       图片附件校验与 base64 编码
     util.h
   ui/
-    main_window.*       主窗口、侧栏、标签页、右键菜单、插件入口
-    chat_tab.*          单个会话标签页（工具栏、输入区、事件处理）
+    main_window.*       主窗口、侧栏、标签页、菜单、右键菜单、插件入口
+    chat_tab.*          单个会话标签页（工具栏、输入区、队列/查找/事件处理）
     virtual_chat_view.* 虚拟化聊天列表（可见气泡池 + 高度缓存）
     message_bubble.*    消息气泡（Markdown/工具/思考折叠）
-    bash_panel.*        底部 bash 面板
+    settings_dialog.*   设置对话框
+    branch_dialog.*     会话分支查看窗口
     plugin_dialog.*     插件/扩展管理窗口
 tests/
   test_core.cpp         配置/Markdown/会话存储/历史/附件等核心测试

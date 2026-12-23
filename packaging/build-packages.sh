@@ -29,6 +29,9 @@ mkdir -p "$STAGE/DEBIAN" \
          "$STAGE/usr/share/applications" \
          "$STAGE/usr/share/icons/hicolor/512x512/apps" \
          "$STAGE/usr/share/doc/paipai-ai-assistant"
+for sz in 16 24 32 48 64 128 256; do
+    mkdir -p "$STAGE/usr/share/icons/hicolor/${sz}x${sz}/apps"
+done
 
 BIN="$BUILD_DIR/paipai-ai-assistant"
 [ -x "$BIN" ] || { echo "binary not found: $BIN" >&2; exit 1; }
@@ -38,6 +41,10 @@ install -m 644 "$ROOT/packaging/paipai-ai-assistant.desktop" \
     "$STAGE/usr/share/applications/paipai-ai-assistant.desktop"
 install -m 644 "$ROOT/packaging/paipai-ai-assistant.png" \
     "$STAGE/usr/share/icons/hicolor/512x512/apps/paipai-ai-assistant.png"
+for sz in 16 24 32 48 64 128 256; do
+    install -m 644 "$ROOT/packaging/icons/${sz}x${sz}/paipai-ai-assistant.png" \
+        "$STAGE/usr/share/icons/hicolor/${sz}x${sz}/apps/paipai-ai-assistant.png"
+done
 install -m 644 "$ROOT/README.md" \
     "$STAGE/usr/share/doc/paipai-ai-assistant/README.md"
 install -m 644 "$ROOT/LICENSE" \
@@ -73,7 +80,7 @@ Section: utils
 Priority: optional
 Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_SIZE}
-Depends: libc6, libstdc++6, libqt6core6, libqt6gui6, libqt6widgets6
+Depends: libc6, libstdc++6, libqt6core6, libqt6gui6, libqt6widgets6, libqt6svg6, qt6-svg-plugins
 Maintainer: Paipai AI Assistant <noreply@example.com>
 Description: Desktop client for the PI coding agent
  Native Qt6 desktop client that talks to the PI coding agent over its RPC

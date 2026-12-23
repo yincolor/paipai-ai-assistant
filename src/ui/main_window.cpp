@@ -1,12 +1,27 @@
 #include "main_window.h"
+#include "core/i18n.h"
+#include "app_icon.h"
 
+#include "branch_dialog.h"
 #include "chat_tab.h"
+#include "clipboard_history.h"
 #include "plugin_dialog.h"
+#include "settings_dialog.h"
+#include "virtual_chat_view.h"
 #include "core/session_store.h"
+#include "theme.h"
 
+#include <QApplication>
+#include <QCheckBox>
+#include <QClipboard>
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QDesktopServices>
+#include <QDialog>
+#include <QFileDialog>
 #include <QDir>
+#include <QFile>
+#include <QFont>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -14,9 +29,13 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
+#include <QMenuBar>
+#include <QAction>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QSignalBlocker>
 #include <QSplitter>
 #include <QStatusBar>
 #include <QTabWidget>
@@ -32,9 +51,17 @@ MainWindow::MainWindow(const AppConfig &config, QWidget *parent)
     : QMainWindow(parent)
     , m_config(config)
 {
-    setWindowTitle(QStringLiteral("派派AI助手"));
+    setWindowTitle(T("派派AI助手", "Paipai AI Assistant"));
+    setWindowIcon(appIcon());
     resize(m_config.windowWidth, m_config.windowHeight);
+    m_clipHistory = new ClipboardHistory(this);
+    m_saveTimer = new QTimer(this);
+    m_saveTimer->setSingleShot(true);
+    m_saveTimer->setInterval(300);
+    connect(m_saveTimer, &QTimer::timeout, this, &MainWindow::saveConfig);
     buildUi();
+    updateThemeUi();
+    connect(&themeManager(), &ThemeManager::themeChanged, this, [this]() { updateThemeUi(); });
     reloadSessions();
 }
 
@@ -44,87 +71,283 @@ MainWindow::~MainWindow()
 
 void MainWindow::buildUi()
 {
-    auto *splitter = new QSplitter(this);
-    auto *sidebar = new QWidget(splitter);
+    m_splitter = new QSplitter(this);
+    auto *sidebar = new QWidget(m_splitter);
     auto *sideLayout = new QVBoxLayout(sidebar);
     sideLayout->setContentsMargins(4, 4, 4, 4);
     sideLayout->setSpacing(4);
 
     m_search = new QLineEdit(sidebar);
-    m_search->setPlaceholderText(QStringLiteral("搜索会话…"));
+    m_search->setPlaceholderText(T("搜索会话…", "Search sessions…"));
+    m_search->setClearButtonEnabled(true);
+    m_searchAction = m_search->addAction(themeIcon(QStringLiteral("search")), QLineEdit::LeadingPosition);
     sideLayout->addWidget(m_search);
 
+    m_sortCombo = new QComboBox(sidebar);
+    m_sortCombo->addItem(T("最近活动", "Recent activity"), QStringLiteral("recent"));
+    m_sortCombo->addItem(T("最近打开", "Recently opened"), QStringLiteral("opened"));
+    m_sortCombo->addItem(T("按名称", "Name"), QStringLiteral("name"));
+    m_sortCombo->setCurrentIndex(qMax(0, m_sortCombo->findData(m_config.sessionSort)));
+    sideLayout->addWidget(m_sortCombo);
+
     auto *btnRow = new QHBoxLayout();
-    auto *newBtn = new QPushButton(QStringLiteral("新建"), sidebar);
-    auto *refreshBtn = new QPushButton(QStringLiteral("刷新"), sidebar);
-    btnRow->addWidget(newBtn);
-    btnRow->addWidget(refreshBtn);
+    m_newBtn = new QPushButton(T("新建", "New"), sidebar);
+    m_refreshBtn = new QPushButton(T("刷新", "Refresh"), sidebar);
+    btnRow->addWidget(m_newBtn);
+    btnRow->addWidget(m_refreshBtn);
     sideLayout->addLayout(btnRow);
 
     m_list = new QListWidget(sidebar);
     m_list->setContextMenuPolicy(Qt::CustomContextMenu);
     sideLayout->addWidget(m_list, 1);
 
-    auto *pluginBtn = new QPushButton(QStringLiteral("插件 / 扩展"), sidebar);
-    sideLayout->addWidget(pluginBtn);
-
-    m_tabs = new QTabWidget(splitter);
+    m_tabs = new QTabWidget(m_splitter);
     m_tabs->setTabsClosable(true);
     m_tabs->setMovable(false);
     m_tabs->setDocumentMode(false);
 
-    m_placeholder = new QLabel(QStringLiteral("选择或新建一个会话"), m_tabs);
+    m_placeholder = new QLabel(T("选择或新建一个会话", "Select or create a session"), m_tabs);
     m_placeholder->setAlignment(Qt::AlignCenter);
-    m_tabs->addTab(m_placeholder, QStringLiteral("会话"));
+    m_tabs->addTab(m_placeholder, T("会话", "Session"));
     m_tabs->setTabsClosable(false);
     m_tabs->tabBar()->setTabButton(0, QTabBar::RightSide, nullptr);
 
-    splitter->addWidget(sidebar);
-    splitter->addWidget(m_tabs);
-    splitter->setStretchFactor(1, 1);
-    splitter->setSizes({240, 900});
-    setCentralWidget(splitter);
-    statusBar()->showMessage(QStringLiteral("就绪"), 2000);
+    m_splitter->addWidget(sidebar);
+    m_splitter->addWidget(m_tabs);
+    m_splitter->setStretchFactor(1, 1);
+    {
+        QList<int> sizes;
+        const QStringList parts = m_config.splitterSizes.split(QLatin1Char(','), Qt::SkipEmptyParts);
+        for (const QString &part : parts) {
+            bool ok = false;
+            const int v = part.toInt(&ok);
+            if (ok && v > 0)
+                sizes.append(v);
+        }
+        if (sizes.size() == 2 && sizes.at(0) >= 80 && sizes.at(1) >= 200)
+            m_splitter->setSizes(sizes);
+        else
+            m_splitter->setSizes({240, 900});
+    }
+    setCentralWidget(m_splitter);
+    statusBar()->showMessage(T("就绪", "Ready"), 2000);
+    m_extensionStatusLabel = new QLabel(this);
+    m_extensionStatusLabel->setTextFormat(Qt::PlainText);
+    m_extensionStatusLabel->setVisible(false);
+    statusBar()->addPermanentWidget(m_extensionStatusLabel);
+
+    // Session actions live in the sidebar context menu; keep current-tab export/copy
+    // actions under View instead of a separate top-level Session menu.
+    m_viewMenu = menuBar()->addMenu(T("视图", "View"));
+    m_findAct = m_viewMenu->addAction(T("在当前会话中查找", "Find in current session"));
+    m_viewMenu->addSeparator();
+    m_zoomInAct = m_viewMenu->addAction(T("增大字体", "Increase font size"));
+    m_zoomOutAct = m_viewMenu->addAction(T("减小字体", "Decrease font size"));
+    m_zoomResetAct = m_viewMenu->addAction(T("重置字体大小", "Reset font size"));
+    m_zoomInAct->setShortcuts({QKeySequence::ZoomIn, QKeySequence(QStringLiteral("Ctrl+="))});
+    m_zoomOutAct->setShortcuts({QKeySequence::ZoomOut, QKeySequence(QStringLiteral("Ctrl+-"))});
+    m_zoomResetAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+0")));
+    m_viewMenu->addSeparator();
+    m_langMenu = m_viewMenu->addMenu(T("语言", "Language"));
+    m_langZhAct = m_langMenu->addAction(QStringLiteral("中文"));
+    m_langZhAct->setCheckable(true);
+    m_langEnAct = m_langMenu->addAction(QStringLiteral("English"));
+    m_langEnAct->setCheckable(true);
+    connect(m_langZhAct, &QAction::triggered, this, [this]() { setLanguage(QStringLiteral("zh")); });
+    connect(m_langEnAct, &QAction::triggered, this, [this]() { setLanguage(QStringLiteral("en")); });
+    m_viewMenu->addSeparator();
+    m_themeMenu = m_viewMenu->addMenu(T("主题", "Theme"));
+    m_themeSystemAct = m_themeMenu->addAction(T("跟随系统", "Follow system"));
+    m_themeSystemAct->setCheckable(true);
+    m_themeLightAct = m_themeMenu->addAction(T("明亮", "Light"));
+    m_themeLightAct->setCheckable(true);
+    m_themeDarkAct = m_themeMenu->addAction(T("暗黑", "Dark"));
+    m_themeDarkAct->setCheckable(true);
+    connect(m_themeSystemAct, &QAction::triggered, this, [this]() { setTheme(QStringLiteral("system")); });
+    connect(m_themeLightAct, &QAction::triggered, this, [this]() { setTheme(QStringLiteral("light")); });
+    connect(m_themeDarkAct, &QAction::triggered, this, [this]() { setTheme(QStringLiteral("dark")); });
+    if (ada::i18nLanguage() == ada::UiLanguage::Zh)
+        m_langZhAct->setChecked(true);
+    else
+        m_langEnAct->setChecked(true);
+    connect(m_findAct, &QAction::triggered, this, [this]() {
+        if (ChatTab *tab = currentTab())
+            tab->openFindBar();
+    });
+    connect(m_zoomInAct, &QAction::triggered, this, [this]() { adjustFontSize(1); });
+    connect(m_zoomOutAct, &QAction::triggered, this, [this]() { adjustFontSize(-1); });
+    connect(m_zoomResetAct, &QAction::triggered, this, [this]() { applyFontSize(12); saveConfig(); });
+    m_settingsMenu = menuBar()->addMenu(T("设置", "Settings"));
+    m_settingsAct = m_settingsMenu->addAction(T("设置…", "Settings…"));
+    m_shortcutsAct = m_settingsMenu->addAction(T("快捷键说明", "Keyboard shortcuts"));
+    m_pluginsAct = m_settingsMenu->addAction(T("插件 / 扩展…", "Plugins / Extensions…"));
+    connect(m_settingsAct, &QAction::triggered, this, &MainWindow::openSettings);
+    connect(m_shortcutsAct, &QAction::triggered, this, &MainWindow::showShortcuts);
+    connect(m_pluginsAct, &QAction::triggered, this, &MainWindow::openPluginDialog);
+
+    connect(m_sortCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+        const QString mode = m_sortCombo->itemData(index).toString();
+        m_config.sessionSort = mode.isEmpty() ? QStringLiteral("recent") : mode;
+        saveConfig();
+        reloadSessions();
+    });
 
     connect(m_search, &QLineEdit::textChanged, this, &MainWindow::onSearchChanged);
-    connect(newBtn, &QPushButton::clicked, this, &MainWindow::onNewSession);
-    connect(refreshBtn, &QPushButton::clicked, this, &MainWindow::onRefreshSessions);
-    connect(pluginBtn, &QPushButton::clicked, this, [this]() {
-        if (!m_pluginDialog) {
-            m_pluginDialog = new PluginDialog(m_config, this);
-            m_pluginDialog->setAttribute(Qt::WA_DeleteOnClose, true);
-            connect(m_pluginDialog, &PluginDialog::extensionsChanged, this, [this]() {
-                bool restarted = false;
-                for (int i = 0; i < m_tabs->count(); ++i) {
-                    ChatTab *tab = qobject_cast<ChatTab *>(m_tabs->widget(i));
-                    if (tab && !tab->isAgentRunning()) {
-                        tab->restartPi();
-                        restarted = true;
-                    }
-                }
-                statusBar()->showMessage(restarted
-                    ? QStringLiteral("插件配置已更新，已重启空闲会话以加载扩展")
-                    : QStringLiteral("插件配置已更新，请在空闲时重启会话以加载扩展"), 5000);
-            });
-        }
-        m_pluginDialog->show();
-        m_pluginDialog->raise();
-        m_pluginDialog->activateWindow();
-    });
+    connect(m_newBtn, &QPushButton::clicked, this, &MainWindow::onNewSession);
+    connect(m_refreshBtn, &QPushButton::clicked, this, &MainWindow::onRefreshSessions);
     connect(m_list, &QListWidget::customContextMenuRequested,
             this, &MainWindow::onSessionContextMenu);
     m_list->viewport()->installEventFilter(this);
-    connect(m_list, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *) {
-        onSessionItemClicked();
-    });
     connect(m_tabs, &QTabWidget::tabCloseRequested, this, &MainWindow::onCloseTab);
     connect(m_tabs, &QTabWidget::currentChanged, this, &MainWindow::onCurrentTabChanged);
+}
+
+void MainWindow::setLanguage(const QString &code)
+{
+    if (!ada::i18nSetLanguage(code))
+        return;
+    m_config.language = ada::i18nLanguageCode();
+    saveConfig();
+    retranslateUi();
+}
+
+void MainWindow::setTheme(const QString &code)
+{
+    const QString mode = themeModeCode(parseThemeMode(code));
+    m_config.theme = mode;
+    applyTheme(mode);
+    saveConfig();
+    updateThemeUi();
+}
+
+void MainWindow::updateThemeUi()
+{
+    if (m_themeMenu)
+        m_themeMenu->setTitle(T("主题", "Theme"));
+    if (m_themeSystemAct)
+        m_themeSystemAct->setText(T("跟随系统", "Follow system"));
+    if (m_themeLightAct)
+        m_themeLightAct->setText(T("明亮", "Light"));
+    if (m_themeDarkAct)
+        m_themeDarkAct->setText(T("暗黑", "Dark"));
+    const ThemeMode mode = parseThemeMode(m_config.theme);
+    if (m_themeSystemAct)
+        m_themeSystemAct->setChecked(mode == ThemeMode::System);
+    if (m_themeLightAct)
+        m_themeLightAct->setChecked(mode == ThemeMode::Light);
+    if (m_themeDarkAct)
+        m_themeDarkAct->setChecked(mode == ThemeMode::Dark);
+    updateIcons();
+}
+
+void MainWindow::updateIcons()
+{
+    if (m_searchAction)
+        m_searchAction->setIcon(themeIcon(QStringLiteral("search")));
+    if (m_newBtn) {
+        m_newBtn->setIcon(themeIcon(QStringLiteral("new-session")));
+        m_newBtn->setIconSize(QSize(16, 16));
+    }
+    if (m_refreshBtn) {
+        m_refreshBtn->setIcon(themeIcon(QStringLiteral("refresh")));
+        m_refreshBtn->setIconSize(QSize(16, 16));
+    }
+    if (m_findAct)
+        m_findAct->setIcon(themeIcon(QStringLiteral("search")));
+    if (m_settingsAct)
+        m_settingsAct->setIcon(themeIcon(QStringLiteral("settings")));
+    if (m_shortcutsAct)
+        m_shortcutsAct->setIcon(themeIcon(QStringLiteral("info")));
+    if (m_pluginsAct)
+        m_pluginsAct->setIcon(themeIcon(QStringLiteral("plugin")));
+}
+
+void MainWindow::retranslateUi()
+{
+    setWindowTitle(T("派派AI助手", "Paipai AI Assistant"));
+    if (m_search)
+        m_search->setPlaceholderText(T("搜索会话…", "Search sessions…"));
+    if (m_newBtn)
+        m_newBtn->setText(T("新建", "New"));
+    if (m_refreshBtn)
+        m_refreshBtn->setText(T("刷新", "Refresh"));
+    if (m_placeholder)
+        m_placeholder->setText(T("选择或新建一个会话", "Select or create a session"));
+    if (m_sortCombo) {
+        const int idx = m_sortCombo->currentIndex();
+        QSignalBlocker blocker(m_sortCombo);
+        m_sortCombo->setItemText(0, T("最近活动", "Recent activity"));
+        m_sortCombo->setItemText(1, T("最近打开", "Recently opened"));
+        m_sortCombo->setItemText(2, T("按名称", "Name"));
+        m_sortCombo->setCurrentIndex(idx);
+    }
+    if (m_langMenu)
+        m_langMenu->setTitle(T("语言", "Language"));
+    if (m_viewMenu) {
+        m_viewMenu->setTitle(T("视图", "View"));
+        if (m_findAct)
+            m_findAct->setText(T("在当前会话中查找", "Find in current session"));
+        if (m_zoomInAct)
+            m_zoomInAct->setText(T("增大字体", "Increase font size"));
+        if (m_zoomOutAct)
+            m_zoomOutAct->setText(T("减小字体", "Decrease font size"));
+        if (m_zoomResetAct)
+            m_zoomResetAct->setText(T("重置字体大小", "Reset font size"));
+    }
+    if (m_themeMenu)
+        m_themeMenu->setTitle(T("主题", "Theme"));
+    if (m_themeSystemAct)
+        m_themeSystemAct->setText(T("跟随系统", "Follow system"));
+    if (m_themeLightAct)
+        m_themeLightAct->setText(T("明亮", "Light"));
+    if (m_themeDarkAct)
+        m_themeDarkAct->setText(T("暗黑", "Dark"));
+    if (m_settingsMenu) {
+        m_settingsMenu->setTitle(T("设置", "Settings"));
+        if (m_settingsAct)
+            m_settingsAct->setText(T("设置…", "Settings…"));
+        if (m_shortcutsAct)
+            m_shortcutsAct->setText(T("快捷键说明", "Keyboard shortcuts"));
+        if (m_pluginsAct)
+            m_pluginsAct->setText(T("插件 / 扩展…", "Plugins / Extensions…"));
+    }
+    if (m_tabs) {
+        for (int i = 0; i < m_tabs->count(); ++i) {
+            if (m_tabs->widget(i) == m_placeholder)
+                m_tabs->setTabText(i, T("会话", "Session"));
+        }
+    }
+    if (m_langZhAct)
+        m_langZhAct->setChecked(ada::i18nLanguage() == ada::UiLanguage::Zh);
+    if (m_langEnAct)
+        m_langEnAct->setChecked(ada::i18nLanguage() == ada::UiLanguage::En);
+    updateThemeUi();
+    if (m_pluginDialog)
+        m_pluginDialog->retranslateUi();
+    if (m_tabs) {
+        for (int i = 0; i < m_tabs->count(); ++i) {
+            if (ChatTab *tab = qobject_cast<ChatTab *>(m_tabs->widget(i))) {
+                tab->retranslateUi();
+                const int idx = m_tabs->indexOf(tab);
+                if (idx >= 0)
+                    m_tabs->setTabText(idx, tab->title());
+            }
+        }
+    }
+    reloadSessions();
+    if (m_tabs && m_tabs->count() > 0) {
+        if (ChatTab *tab = currentTab())
+            setWindowTitle(T("派派AI助手 - ", "Paipai AI Assistant - ") + tab->title());
+        else
+            setWindowTitle(T("派派AI助手", "Paipai AI Assistant"));
+    }
 }
 
 void MainWindow::reloadSessions()
 {
     const QString selected = selectedSessionPath();
     m_sessions = SessionStore::scan(m_config.effectiveSessionDir());
+    sortSessions();
     applyFilter();
     if (!selected.isEmpty()) {
         for (int i = 0; i < m_list->count(); ++i) {
@@ -144,7 +367,8 @@ void MainWindow::applyFilter()
     for (const SessionInfo &info : m_sessions) {
         if (!info.matches(q))
             continue;
-        auto *item = new QListWidgetItem(info.displayName(), m_list);
+        const bool pinned = isPinned(info.path);
+        auto *item = new QListWidgetItem((pinned ? QStringLiteral("★ ") : QString()) + info.displayName(), m_list);
         item->setData(Qt::UserRole, info.path);
         item->setToolTip(info.path);
     }
@@ -206,15 +430,127 @@ ChatTab *MainWindow::openSession(const QString &path)
     if (ChatTab *existing = findTabByPath(path)) {
         m_tabs->setCurrentWidget(existing);
         existing->focusComposer();
+        updateRecentSession(path);
         return existing;
     }
-    AppConfig cfg = m_config;
     SessionInfo info;
-    if (SessionStore::parseFile(path, &info) && !info.cwd.isEmpty() && QDir(info.cwd).exists())
+    const bool parsed = SessionStore::parseFile(path, &info);
+    if (parsed && !info.cwd.isEmpty() && !QDir(info.cwd).exists()) {
+        showMissingCwdDialog(path, info);
+        return nullptr;
+    }
+    AppConfig cfg = m_config;
+    if (parsed && !info.cwd.isEmpty() && QDir(info.cwd).exists())
         cfg.cwd = info.cwd;
-    auto *tab = new ChatTab(cfg, path, m_tabs);
+    auto *tab = new ChatTab(cfg, path, m_tabs, true,
+                            parsed ? info.displayName() : QString());
     addTab(tab);
+    updateRecentSession(path);
     return tab;
+}
+
+ChatTab *MainWindow::openForkSession(const QString &sourcePath, const QString &targetCwd,
+                                     bool deleteOld)
+{
+    if (sourcePath.isEmpty() || targetCwd.isEmpty() || !QDir(targetCwd).exists()) {
+        QMessageBox::warning(this, T("在其它目录继续", "Continue in another directory"),
+                             T("所选工作目录不存在", "Selected working directory does not exist"));
+        return nullptr;
+    }
+    ChatTab *running = findTabByPath(sourcePath);
+    if (running && running->isAgentRunning()) {
+        QMessageBox::information(this, T("在其它目录继续", "Continue in another directory"),
+                                 T("当前会话正在运行，请先停止", "The current session is running; stop it first"));
+        return nullptr;
+    }
+    AppConfig cfg = m_config;
+    cfg.cwd = targetCwd;
+    auto *tab = new ChatTab(cfg, sourcePath, m_tabs, true);
+    tab->setForkSource(sourcePath, deleteOld);
+    addTab(tab);
+    statusBar()->showMessage(T("正在目标目录创建派生会话…", "Creating derived session in target directory…"), 4000);
+    return tab;
+}
+
+void MainWindow::forkChooseDir(const QString &path, bool deleteOld)
+{
+    ChatTab *running = findTabByPath(path);
+    if (running && running->isAgentRunning()) {
+        QMessageBox::information(this, T("在其它目录继续", "Continue in another directory"),
+                                 T("当前会话正在运行，请先停止", "The current session is running; stop it first"));
+        return;
+    }
+    const QString target = QFileDialog::getExistingDirectory(
+        this, T("选择继续会话的工作目录", "Choose a working directory to continue the session"), m_config.cwd);
+    if (!target.isEmpty())
+        openForkSession(path, target, deleteOld);
+}
+
+void MainWindow::showMissingCwdDialog(const QString &path, const SessionInfo &info)
+{
+    QDialog dlg(this);
+    dlg.setWindowTitle(T("原本工作目录缺失", "Original working directory missing"));
+    dlg.setMinimumWidth(520);
+    auto *lay = new QVBoxLayout(&dlg);
+    const QString cwd = info.cwd.isEmpty() ? T("（未知）", "(unknown)") : info.cwd;
+    auto *lbl = new QLabel(
+        T("该会话保存的工作目录不存在，无法直接打开。\n\n工作目录：%1\n会话文件：%2", "The session's saved working directory does not exist and cannot be opened directly.\n\nWorking directory: %1\nSession file: %2")
+            .arg(cwd, path), &dlg);
+    lbl->setWordWrap(true);
+    lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    lay->addWidget(lbl);
+
+    auto *check = new QCheckBox(T("是否删除旧的会话？", "Delete the old session?"), &dlg);
+    check->setChecked(true);
+    lay->addWidget(check);
+    auto *hint = new QLabel(
+        T("选择“在其它目录继续”后，将在所选目录创建派生会话；勾选删除时，仅在派生成功后删除原会话。", "After choosing \"Continue in another directory\", a derived session will be created in the selected directory; if deletion is checked, the original session is deleted only after the derived session succeeds."),
+        &dlg);
+    hint->setWordWrap(true);
+    lay->addWidget(hint);
+
+    auto *buttons = new QHBoxLayout();
+    auto *openDirBtn = new QPushButton(T("打开会话文件所在目录", "Open session file directory"), &dlg);
+    auto *deleteBtn = new QPushButton(T("删除会话…", "Delete session…"), &dlg);
+    auto *cancelBtn = new QPushButton(T("取消", "Cancel"), &dlg);
+    auto *continueBtn = new QPushButton(T("在其它目录继续…", "Continue in another directory…"), &dlg);
+    continueBtn->setDefault(true);
+    buttons->addWidget(openDirBtn);
+    buttons->addWidget(deleteBtn);
+    buttons->addStretch(1);
+    buttons->addWidget(cancelBtn);
+    buttons->addWidget(continueBtn);
+    lay->addLayout(buttons);
+
+    int action = 0; // 0 cancel, 1 continue, 2 delete, 3 openDir
+    connect(openDirBtn, &QPushButton::clicked, &dlg, [&]() {
+        action = 3;
+        dlg.accept();
+    });
+    connect(deleteBtn, &QPushButton::clicked, &dlg, [&]() {
+        action = 2;
+        dlg.accept();
+    });
+    connect(continueBtn, &QPushButton::clicked, &dlg, [&]() {
+        action = 1;
+        dlg.accept();
+    });
+    connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+
+    if (action == 3) {
+        openSessionDir(path);
+    } else if (action == 2) {
+        deleteSession(path);
+    } else if (action == 1) {
+        const bool deleteOld = check->isChecked();
+        const QString target = QFileDialog::getExistingDirectory(
+            this, T("选择继续会话的工作目录", "Choose a working directory to continue the session"),
+            m_config.cwd.isEmpty() ? QDir::homePath() : m_config.cwd);
+        if (!target.isEmpty())
+            openForkSession(path, target, deleteOld);
+    }
 }
 
 void MainWindow::addTab(ChatTab *tab)
@@ -232,12 +568,39 @@ void MainWindow::addTab(ChatTab *tab)
     const int idx = m_tabs->addTab(tab, tab->title());
     m_tabs->setTabsClosable(true);
     m_tabs->setCurrentIndex(idx);
+    tab->setClipboardHistory(m_clipHistory);
+    connect(tab, &ChatTab::configChanged, this, [this, tab]() {
+        const AppConfig cfg = tab->config();
+        m_config.modelProvider = cfg.modelProvider;
+        m_config.modelId = cfg.modelId;
+        m_config.thinkingLevel = cfg.thinkingLevel;
+        m_config.sessionFoldPrefs = cfg.sessionFoldPrefs;
+        saveConfig();
+    });
+    connect(tab, &ChatTab::forkFinished, this,
+            [this](const QString &oldPath, const QString &newPath, bool deleteOld) {
+        if (!deleteOld || oldPath.isEmpty() || newPath.isEmpty() ||
+            oldPath == newPath)
+            return;
+        if (ChatTab *oldTab = findTabByPath(oldPath)) {
+            oldTab->stop();
+            const int idx = m_tabs->indexOf(oldTab);
+            if (idx >= 0)
+                m_tabs->removeTab(idx);
+            oldTab->deleteLater();
+        }
+        SessionInfo oldInfo;
+        oldInfo.path = oldPath;
+        if (SessionStore::remove(oldInfo))
+            statusBar()->showMessage(T("派生会话已创建，原会话已删除", "Derived session created; original session deleted"), 4000);
+        QTimer::singleShot(300, this, &MainWindow::reloadSessions);
+    });
     connect(tab, &ChatTab::titleChanged, this, [this, tab](const QString &title) {
         const int i = m_tabs->indexOf(tab);
         if (i >= 0)
             m_tabs->setTabText(i, title);
         if (m_tabs->count() == 1)
-            setWindowTitle(QStringLiteral("派派AI助手 - ") + title);
+            setWindowTitle(T("派派AI助手 - ", "Paipai AI Assistant - ") + title);
     });
     connect(tab, &ChatTab::sessionPathChanged, this, [this](const QString &) {
         QTimer::singleShot(300, this, &MainWindow::reloadSessions);
@@ -246,9 +609,17 @@ void MainWindow::addTab(ChatTab *tab)
     connect(tab, &ChatTab::notifyMessage, this, [this](const QString &msg, const QString &) {
         statusBar()->showMessage(msg, 5000);
     });
+    connect(tab, &ChatTab::extensionStatusChanged, this, [this, tab](const QString &text) {
+        if (tab == currentTab() && m_extensionStatusLabel) {
+            m_extensionStatusLabel->setText(text);
+            m_extensionStatusLabel->setVisible(!text.isEmpty());
+        }
+    });
     connect(tab, &ChatTab::sessionRenamed, this, [this](const QString &, const QString &) {
         QTimer::singleShot(300, this, &MainWindow::reloadSessions);
     });
+    connect(tab, &ChatTab::exportMarkdownRequested, this, &MainWindow::exportCurrentMarkdown);
+    connect(tab, &ChatTab::copyMarkdownRequested, this, &MainWindow::copyCurrentMarkdown);
     tab->start();
     tab->focusComposer();
 }
@@ -267,8 +638,8 @@ void MainWindow::onCloseTab(int index)
         return;
     }
     if (tab->isAgentRunning()) {
-        const auto ans = QMessageBox::question(this, QStringLiteral("关闭标签页"),
-                                               QStringLiteral("当前会话正在运行，仍要关闭吗？"),
+        const auto ans = QMessageBox::question(this, T("关闭标签页", "Close tab"),
+                                               T("当前会话正在运行，仍要关闭吗？", "The current session is running. Close it anyway?"),
                                                QMessageBox::Yes | QMessageBox::No,
                                                QMessageBox::No);
         if (ans != QMessageBox::Yes)
@@ -278,12 +649,12 @@ void MainWindow::onCloseTab(int index)
     m_tabs->removeTab(index);
     tab->deleteLater();
     if (m_tabs->count() == 0) {
-        m_placeholder = new QLabel(QStringLiteral("选择或新建一个会话"), m_tabs);
+        m_placeholder = new QLabel(T("选择或新建一个会话", "Select or create a session"), m_tabs);
         m_placeholder->setAlignment(Qt::AlignCenter);
-        m_tabs->addTab(m_placeholder, QStringLiteral("会话"));
+        m_tabs->addTab(m_placeholder, T("会话", "Session"));
         m_tabs->setTabsClosable(false);
         m_tabs->tabBar()->setTabButton(0, QTabBar::RightSide, nullptr);
-        setWindowTitle(QStringLiteral("派派AI助手"));
+        setWindowTitle(T("派派AI助手", "Paipai AI Assistant"));
     }
     saveConfig();
 }
@@ -291,7 +662,8 @@ void MainWindow::onCloseTab(int index)
 void MainWindow::onCurrentTabChanged(int index)
 {
     Q_UNUSED(index);
-    saveConfig();
+    updateExtensionStatusForCurrentTab();
+    scheduleSaveConfig();
 }
 
 void MainWindow::onSessionContextMenu(const QPoint &pos)
@@ -304,13 +676,23 @@ void MainWindow::onSessionContextMenu(const QPoint &pos)
     if (path.isEmpty())
         return;
     QMenu menu(this);
-    QAction *openDirAct = menu.addAction(QStringLiteral("打开所在目录"));
+    QAction *openDirAct = menu.addAction(themeIcon(QStringLiteral("folder")), T("打开所在目录", "Open containing directory"));
+    QAction *forkAct = menu.addAction(themeIcon(QStringLiteral("restart")), T("在其它目录继续…", "Continue in another directory…"));
+    QAction *branchAct = menu.addAction(themeIcon(QStringLiteral("chat")), T("查看分支…", "View branches…"));
+    QAction *pinAct = menu.addAction(themeIcon(isPinned(path) ? QStringLiteral("close") : QStringLiteral("add")),
+                                     isPinned(path) ? T("取消置顶", "Unpin") : T("置顶", "Pin"));
     menu.addSeparator();
-    QAction *renameAct = menu.addAction(QStringLiteral("重命名会话"));
-    QAction *deleteAct = menu.addAction(QStringLiteral("删除会话"));
+    QAction *renameAct = menu.addAction(themeIcon(QStringLiteral("edit")), T("重命名会话", "Rename session"));
+    QAction *deleteAct = menu.addAction(themeIcon(QStringLiteral("delete")), T("删除会话", "Delete session"));
     QAction *chosen = menu.exec(m_list->viewport()->mapToGlobal(pos));
     if (chosen == openDirAct)
         openSessionDir(path);
+    else if (chosen == forkAct)
+        forkChooseDir(path, false);
+    else if (chosen == branchAct)
+        showBranchesForPath(path);
+    else if (chosen == pinAct)
+        togglePinned(path);
     else if (chosen == renameAct)
         renameSession(path);
     else if (chosen == deleteAct)
@@ -332,15 +714,15 @@ void MainWindow::renameSession(const QString &path)
 {
     ChatTab *tab = findTabByPath(path);
     if (tab && tab->isAgentRunning()) {
-        QMessageBox::information(this, QStringLiteral("重命名会话"), QStringLiteral("当前正在运行，请先停止"));
+        QMessageBox::information(this, T("重命名会话", "Rename session"), T("当前正在运行，请先停止", "Currently running; stop it first"));
         return;
     }
     SessionInfo info;
     SessionStore::parseFile(path, &info);
     bool ok = false;
     const QString current = info.name.isEmpty() ? info.displayName() : info.name;
-    const QString name = QInputDialog::getText(this, QStringLiteral("重命名会话"),
-                                               QStringLiteral("会话名称（留空则清除名称）"),
+    const QString name = QInputDialog::getText(this, T("重命名会话", "Rename session"),
+                                               T("会话名称（留空则清除名称）", "Session name (leave empty to clear)"),
                                                QLineEdit::Normal, current, &ok);
     if (!ok)
         return;
@@ -359,12 +741,12 @@ void MainWindow::deleteSession(const QString &path)
     for (int i = 0; i < m_tabs->count(); ++i) {
         ChatTab *tab = qobject_cast<ChatTab *>(m_tabs->widget(i));
         if (tab && tab->sessionPath() == path && tab->isAgentRunning()) {
-            QMessageBox::information(this, QStringLiteral("删除会话"), QStringLiteral("当前会话正在运行，请先停止"));
+            QMessageBox::information(this, T("删除会话", "Delete session"), T("当前会话正在运行，请先停止", "The current session is running; stop it first"));
             return;
         }
     }
-    const auto ans = QMessageBox::question(this, QStringLiteral("删除会话"),
-                                           QStringLiteral("确定删除该会话文件吗？\n") + path,
+    const auto ans = QMessageBox::question(this, T("删除会话", "Delete session"),
+                                           T("确定删除该会话文件吗？\n", "Delete this session file?\n") + path,
                                            QMessageBox::Yes | QMessageBox::No,
                                            QMessageBox::No);
     if (ans != QMessageBox::Yes)
@@ -378,17 +760,17 @@ void MainWindow::deleteSession(const QString &path)
         }
     }
     if (m_tabs->count() == 0) {
-        m_placeholder = new QLabel(QStringLiteral("选择或新建一个会话"), m_tabs);
+        m_placeholder = new QLabel(T("选择或新建一个会话", "Select or create a session"), m_tabs);
         m_placeholder->setAlignment(Qt::AlignCenter);
-        m_tabs->addTab(m_placeholder, QStringLiteral("会话"));
+        m_tabs->addTab(m_placeholder, T("会话", "Session"));
         m_tabs->setTabsClosable(false);
         m_tabs->tabBar()->setTabButton(0, QTabBar::RightSide, nullptr);
-        setWindowTitle(QStringLiteral("派派AI助手"));
+        setWindowTitle(T("派派AI助手", "Paipai AI Assistant"));
     }
     SessionInfo info;
     info.path = path;
     if (!SessionStore::remove(info))
-        QMessageBox::warning(this, QStringLiteral("删除会话"), QStringLiteral("删除失败"));
+        QMessageBox::warning(this, T("删除会话", "Delete session"), T("删除失败", "Delete failed"));
     m_config.lastSessionFile.clear();
     saveConfig();
     reloadSessions();
@@ -410,10 +792,227 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event)
     return QMainWindow::eventFilter(obj, event);
 }
 
+void MainWindow::openPluginDialog()
+{
+    if (!m_pluginDialog) {
+        m_pluginDialog = new PluginDialog(m_config, this);
+        m_pluginDialog->setAttribute(Qt::WA_DeleteOnClose, true);
+        connect(m_pluginDialog, &PluginDialog::extensionsChanged, this, [this]() {
+            bool restarted = false;
+            for (int i = 0; i < m_tabs->count(); ++i) {
+                ChatTab *tab = qobject_cast<ChatTab *>(m_tabs->widget(i));
+                if (tab && !tab->isAgentRunning()) {
+                    tab->restartPi();
+                    restarted = true;
+                }
+            }
+            statusBar()->showMessage(restarted
+                ? T("插件配置已更新，已重启空闲会话以加载扩展", "Plugin configuration updated; restarted idle sessions to load extensions")
+                : T("插件配置已更新，请在空闲时重启会话以加载扩展", "Plugin configuration updated; restart idle sessions to load extensions"), 5000);
+        });
+    }
+    m_pluginDialog->show();
+    m_pluginDialog->raise();
+    m_pluginDialog->activateWindow();
+}
+
+void MainWindow::openSettings()
+{
+    SettingsDialog dlg(m_config, this);
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    const AppConfig updated = dlg.config();
+    const QString newLanguage = updated.language;
+    const QString oldTheme = m_config.theme;
+    m_config = updated;
+    if (m_config.theme != oldTheme)
+        applyTheme(m_config.theme);
+    applyFontSize(m_config.fontSize);
+    saveConfig();
+    if (!newLanguage.isEmpty() && newLanguage != ada::i18nLanguageCode()) {
+        ada::i18nSetLanguage(newLanguage);
+        m_config.language = ada::i18nLanguageCode();
+        retranslateUi();
+        saveConfig();
+    } else {
+        reloadSessions();
+    }
+    statusBar()->showMessage(T("设置已保存", "Settings saved"), 3000);
+}
+
+void MainWindow::showShortcuts()
+{
+    QMessageBox::information(
+        this, T("快捷键说明", "Keyboard shortcuts"),
+        T("Enter：发送消息（运行中为引导）\n"
+          "Shift+Enter：换行\n"
+          "Ctrl+Enter：排队后续消息（运行中）\n"
+          "Ctrl+Up / Ctrl+Down：输入历史\n"
+          "Tab：补全 / 命令\n"
+          "Esc：中止当前任务并恢复排队消息\n"
+          "Ctrl+L：聚焦输入框\n"
+          "Ctrl+F：会话内查找\n"
+          "Ctrl+= / Ctrl+- / Ctrl+0：字体缩放",
+          "Enter: send message (steer while running)\n"
+          "Shift+Enter: newline\n"
+          "Ctrl+Enter: queue follow-up message (while running)\n"
+          "Ctrl+Up / Ctrl+Down: input history\n"
+          "Tab: complete / commands\n"
+          "Esc: abort current run and restore queued messages\n"
+          "Ctrl+L: focus composer\n"
+          "Ctrl+F: find in session\n"
+          "Ctrl+= / Ctrl+- / Ctrl+0: font zoom"));
+}
+
+void MainWindow::applyFontSize(int size)
+{
+    size = qBound(8, size, 32);
+    m_config.fontSize = size;
+    QFont font = QApplication::font();
+    font.setPointSize(size);
+    QApplication::setFont(font);
+    if (m_tabs) {
+        for (int i = 0; i < m_tabs->count(); ++i) {
+            if (ChatTab *tab = qobject_cast<ChatTab *>(m_tabs->widget(i))) {
+                if (tab->chatView())
+                    tab->chatView()->relayoutAll();
+            }
+        }
+    }
+}
+
+void MainWindow::adjustFontSize(int delta)
+{
+    applyFontSize(m_config.fontSize + delta);
+    saveConfig();
+}
+
+void MainWindow::exportCurrentMarkdown()
+{
+    ChatTab *tab = currentTab();
+    if (!tab) {
+        statusBar()->showMessage(T("没有打开的会话", "No open session"), 3000);
+        return;
+    }
+    QString suggested = tab->title().simplified();
+    if (suggested.isEmpty())
+        suggested = QStringLiteral("session");
+    suggested.replace(QRegularExpression(QStringLiteral("[\\\\/:*?\"<>|]")), QStringLiteral("_"));
+    const QString path = QFileDialog::getSaveFileName(
+        this, T("导出为 Markdown", "Export as Markdown"),
+        QDir::home().filePath(suggested + QStringLiteral(".md")),
+        T("Markdown 文件 (*.md);;所有文件 (*)", "Markdown files (*.md);;All files (*)"));
+    if (path.isEmpty())
+        return;
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        QMessageBox::warning(this, T("导出失败", "Export failed"),
+                             T("无法写入文件: ", "Cannot write file: ") + path);
+        return;
+    }
+    f.write(tab->conversationMarkdown().toUtf8());
+    f.close();
+    statusBar()->showMessage(T("已导出会话到 ", "Session exported to ") + path, 4000);
+}
+
+void MainWindow::copyCurrentMarkdown()
+{
+    ChatTab *tab = currentTab();
+    if (!tab)
+        return;
+    QApplication::clipboard()->setText(tab->conversationMarkdown());
+    statusBar()->showMessage(T("已复制会话 Markdown", "Session Markdown copied"), 3000);
+}
+
+void MainWindow::showBranchesForPath(const QString &path)
+{
+    if (path.isEmpty())
+        return;
+    BranchDialog dlg(path, this);
+    dlg.exec();
+}
+
+bool MainWindow::isPinned(const QString &path) const
+{
+    return m_config.pinnedSessions.contains(path);
+}
+
+void MainWindow::togglePinned(const QString &path)
+{
+    if (m_config.pinnedSessions.contains(path))
+        m_config.pinnedSessions.removeAll(path);
+    else
+        m_config.pinnedSessions.append(path);
+    saveConfig();
+    reloadSessions();
+}
+
+void MainWindow::sortSessions()
+{
+    std::sort(m_sessions.begin(), m_sessions.end(), [this](const SessionInfo &a, const SessionInfo &b) {
+        const bool pa = isPinned(a.path);
+        const bool pb = isPinned(b.path);
+        if (pa != pb)
+            return pa;
+        if (m_config.sessionSort == QLatin1String("name")) {
+            const int cmp = a.displayName().localeAwareCompare(b.displayName());
+            if (cmp != 0)
+                return cmp < 0;
+        } else if (m_config.sessionSort == QLatin1String("opened")) {
+            const int ia = m_config.recentSessionFiles.indexOf(a.path);
+            const int ib = m_config.recentSessionFiles.indexOf(b.path);
+            if (ia >= 0 || ib >= 0) {
+                if (ia < 0)
+                    return false;
+                if (ib < 0)
+                    return true;
+                if (ia != ib)
+                    return ia < ib;
+            }
+        }
+        if (a.mtimeMs != b.mtimeMs)
+            return a.mtimeMs > b.mtimeMs;
+        return a.path < b.path;
+    });
+}
+
+void MainWindow::updateRecentSession(const QString &path)
+{
+    if (path.isEmpty())
+        return;
+    m_config.recentSessionFiles.removeAll(path);
+    m_config.recentSessionFiles.prepend(path);
+    while (m_config.recentSessionFiles.size() > 10)
+        m_config.recentSessionFiles.removeLast();
+    saveConfig();
+}
+
+void MainWindow::updateExtensionStatusForCurrentTab()
+{
+    if (!m_extensionStatusLabel)
+        return;
+    const QString text = currentTab() ? currentTab()->extensionStatusText() : QString();
+    m_extensionStatusLabel->setText(text);
+    m_extensionStatusLabel->setVisible(!text.isEmpty());
+}
+
+void MainWindow::scheduleSaveConfig()
+{
+    if (m_saveTimer)
+        m_saveTimer->start();
+    else
+        saveConfig();
+}
+
 void MainWindow::saveConfig()
 {
     m_config.windowWidth = width();
     m_config.windowHeight = height();
+    if (m_splitter) {
+        const QList<int> sizes = m_splitter->sizes();
+        if (sizes.size() == 2)
+            m_config.splitterSizes = QStringLiteral("%1,%2").arg(sizes.at(0)).arg(sizes.at(1));
+    }
     ChatTab *tab = currentTab();
     if (tab && !tab->sessionPath().isEmpty())
         m_config.lastSessionFile = tab->sessionPath();

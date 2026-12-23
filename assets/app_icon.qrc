@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/">
+        <file>icon-theme/512x512/apps/paipai-ai-assistant.png</file>
+    </qresource>
+</RCC>

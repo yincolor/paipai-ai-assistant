@@ -1,4 +1,7 @@
 #include "core/attachments.h"
+#include "core/config.h"
+#include "core/util.h"
+#include "core/i18n.h"
 #include "core/chat_model.h"
 #include "core/markdown.h"
 #include "core/session_history.h"
@@ -9,6 +12,8 @@
 #include <QJsonObject>
 #include <QTemporaryDir>
 #include <QTextStream>
+#include <QDir>
+#include <QFileInfo>
 
 #include <cstdio>
 
@@ -16,7 +21,124 @@
 
 int main(int argc, char **argv)
 {
+    QTemporaryDir configRoot;
+    CHECK(configRoot.isValid());
+    qputenv("XDG_CONFIG_HOME", configRoot.path().toUtf8());
     QCoreApplication app(argc, argv);
+    ada::i18nSetLanguage(QStringLiteral("zh"));
+
+    // i18n switching + --lang argument parsing
+    CHECK(ada::i18nSetLanguage(QStringLiteral("en")));
+    CHECK(ada::T("发送", "Send") == QStringLiteral("Send"));
+    CHECK(!ada::i18nSetLanguage(QStringLiteral("fr")));
+    CHECK(ada::i18nSetLanguage(QStringLiteral("zh_CN")));
+    CHECK(ada::T("发送", "Send") == QStringLiteral("发送"));
+    {
+        char arg0[] = "app";
+        char arg1[] = "--lang";
+        char arg2[] = "en";
+        char arg3[] = "--foo";
+        char *argvStore[] = {arg0, arg1, arg2, arg3, nullptr};
+        char **argvPtr = argvStore;
+        int argc2 = 4;
+        ada::i18nInit(argc2, argvPtr);
+        CHECK(argc2 == 2);
+        CHECK(QString::fromLatin1(argvPtr[1]) == QStringLiteral("--foo"));
+        CHECK(ada::i18nForcedByCli());
+        CHECK(ada::i18nLanguage() == ada::UiLanguage::En);
+        ada::i18nSetLanguage(QStringLiteral("zh"));
+    }
+
+    // Config compatibility: legacy [general]/[General] root keys and
+    // Qt's [%General] group are both read; stale session_dir falls back.
+    {
+        const QString cfgPath = ada::AppConfig::configPath();
+        CHECK(cfgPath.startsWith(configRoot.path()));
+        QDir().mkpath(QFileInfo(cfgPath).absolutePath());
+        {
+            QFile f(cfgPath);
+            CHECK(f.open(QIODevice::WriteOnly | QIODevice::Text));
+            QTextStream out(&f);
+            out << "[general]\n"
+                << "font_size=15\n"
+                << "window_width=1000\n"
+                << "window_height=700\n"
+                << "pi_command=pi-legacy\n"
+                << "cwd=/tmp/legacy-cwd\n"
+                << "language=en\n"
+                << "\n[session]\n"
+                << "model_provider=prov\n"
+                << "model_id=mod\n"
+                << "thinking_level=low\n"
+                << "last_session_file=/tmp/last.jsonl\n"
+                << "session_dir=/tmp/ada-stale-nonexistent-session-dir\n";
+        }
+        ada::AppConfig c;
+        c.load();
+        CHECK(c.fontSize == 15);
+        CHECK(c.windowWidth == 1000);
+        CHECK(c.windowHeight == 700);
+        CHECK(c.piCommand == QStringLiteral("pi-legacy"));
+        CHECK(c.cwd == QStringLiteral("/tmp/legacy-cwd"));
+        CHECK(c.language == QStringLiteral("en"));
+        CHECK(c.modelProvider == QStringLiteral("prov"));
+        CHECK(c.modelId == QStringLiteral("mod"));
+        CHECK(c.thinkingLevel == QStringLiteral("low"));
+        CHECK(c.lastSessionFile == QStringLiteral("/tmp/last.jsonl"));
+        CHECK(c.sessionDir == QStringLiteral("/tmp/ada-stale-nonexistent-session-dir"));
+
+        qunsetenv("PI_CODING_AGENT_SESSION_DIR");
+        const QString defaultDir = QDir(QDir::homePath()).filePath(QStringLiteral(".pi/agent/sessions"));
+        if (QDir(defaultDir).exists())
+            CHECK(c.effectiveSessionDir() == defaultDir);
+
+        c.sessionDir = configRoot.path();
+        CHECK(c.effectiveSessionDir() == configRoot.path());
+        qputenv("PI_CODING_AGENT_SESSION_DIR", configRoot.path().toUtf8());
+        CHECK(c.effectiveSessionDir() == configRoot.path());
+        qunsetenv("PI_CODING_AGENT_SESSION_DIR");
+
+        // Save writes canonical Qt group and round-trips.
+        c.language = QStringLiteral("zh");
+        c.fontSize = 14;
+        c.splitterSizes = QStringLiteral("300,700");
+        c.sessionSort = QStringLiteral("name");
+        c.pinnedSessions = QStringList{QStringLiteral("/tmp/pin1.jsonl"),
+                                       QStringLiteral("/tmp/pin2.jsonl")};
+        c.recentSessionFiles = QStringList{QStringLiteral("/tmp/recent.jsonl")};
+        c.theme = QStringLiteral("dark");
+        c.setSessionFoldMode(QStringLiteral("/tmp/sess.jsonl"), QStringLiteral("collapsed"));
+        c.setSessionFoldMode(QStringLiteral("/tmp/other.jsonl"), QStringLiteral("errors"));
+        CHECK(c.save());
+        ada::AppConfig reloaded;
+        reloaded.load();
+        CHECK(reloaded.language == QStringLiteral("zh"));
+        CHECK(reloaded.fontSize == 14);
+        CHECK(reloaded.sessionDir == configRoot.path());
+        CHECK(reloaded.splitterSizes == QStringLiteral("300,700"));
+        CHECK(reloaded.sessionSort == QStringLiteral("name"));
+        CHECK(reloaded.pinnedSessions == c.pinnedSessions);
+        CHECK(reloaded.recentSessionFiles == c.recentSessionFiles);
+        CHECK(reloaded.theme == QStringLiteral("dark"));
+        CHECK(reloaded.sessionFoldMode(QStringLiteral("/tmp/sess.jsonl")) == QStringLiteral("collapsed"));
+        CHECK(reloaded.sessionFoldMode(QStringLiteral("/tmp/other.jsonl")) == QStringLiteral("errors"));
+        CHECK(reloaded.sessionFoldMode(QStringLiteral("/tmp/unknown.jsonl")) == QStringLiteral("errors"));
+        QFile rf(cfgPath);
+        CHECK(rf.open(QIODevice::ReadOnly));
+        const QString savedText = QString::fromUtf8(rf.readAll());
+        CHECK(!savedText.contains(QStringLiteral("[General]")));
+        CHECK(savedText.contains(QStringLiteral("[%General]")));
+    }
+
+    // Terminal/extension text sanitizer strips ANSI/CR and control chars.
+    {
+        const QString raw = QStringLiteral("\x1b[32mOK\x1b[0m\r\nnext\x1b]0;title\x07" "end\b");
+        const QString clean = ada::sanitizeTerminalText(raw);
+        CHECK(clean == QStringLiteral("OK\nnextend"));
+        CHECK(!clean.contains(QChar(0x1B)));
+        CHECK(clean.contains(QStringLiteral("🥗")) == false);
+        CHECK(ada::sanitizeTerminalText(QStringLiteral("🥗 ok")).contains(QStringLiteral("🥗")));
+    }
 
     // Markdown
     const QString md = QStringLiteral(
@@ -40,6 +162,54 @@ int main(int argc, char **argv)
     const QString raw = ada::markdownToHtml(QStringLiteral("<script>alert(1)</script>"));
     CHECK(!raw.contains(QStringLiteral("<script>")));
 
+    // Incremental block markdown: unchanged prefix blocks are reused and only
+    // the changed/appended top-level block is re-parsed.
+    {
+        ada::IncrementalMarkdown inc;
+        const QString full = inc.update(md);
+        CHECK(full == html);
+        const int blocks = inc.blockCount();
+        CHECK(blocks >= 4);
+        CHECK(inc.lastParsedBlockCount() == blocks);
+        CHECK(inc.lastReusedBlockCount() == 0);
+
+        const QString md2 = md + QStringLiteral("\n\nTail **one**");
+        CHECK(inc.update(md2) == ada::markdownToHtml(md2));
+        CHECK(inc.lastReusedBlockCount() == blocks);
+        CHECK(inc.lastParsedBlockCount() == 1);
+
+        const QString md3 = md + QStringLiteral("\n\nTail **one** changed");
+        CHECK(inc.update(md3) == ada::markdownToHtml(md3));
+        CHECK(inc.lastReusedBlockCount() == blocks);
+        CHECK(inc.lastParsedBlockCount() == 1);
+
+        const QString md4 = md3 + QStringLiteral("\n\n- new list\n- item");
+        CHECK(inc.update(md4) == ada::markdownToHtml(md4));
+        CHECK(inc.lastReusedBlockCount() == inc.blockCount() - 1);
+        CHECK(inc.lastParsedBlockCount() == 1);
+
+        // Unchanged update reuses everything and parses nothing.
+        CHECK(inc.update(md4) == ada::markdownToHtml(md4));
+        CHECK(inc.lastParsedBlockCount() == 0);
+        CHECK(inc.lastReusedBlockCount() == inc.blockCount());
+
+        // Loose ordered list must stay one block so numbering is preserved.
+        const QString listMd = QStringLiteral("1. one\n\n2. two");
+        ada::IncrementalMarkdown listInc;
+        CHECK(listInc.update(listMd) == ada::markdownToHtml(listMd));
+        CHECK(listInc.blockCount() == 1);
+
+        // Blank lines inside fenced code must not split the code block.
+        const QString codeMd = QStringLiteral("```c\nint a;\n\nint b;\n```");
+        ada::IncrementalMarkdown codeInc;
+        CHECK(codeInc.update(codeMd) == ada::markdownToHtml(codeMd));
+        CHECK(codeInc.blockCount() == 1);
+
+        inc.reset();
+        CHECK(inc.blockCount() == 0);
+        CHECK(inc.update(QString()) == QString());
+    }
+
     // Session store + history cursor + active branch walk.
     QTemporaryDir dir;
     CHECK(dir.isValid());
@@ -52,7 +222,7 @@ int main(int argc, char **argv)
     out << "{\"type\":\"model_change\",\"id\":\"m1\",\"parentId\":null,\"modelId\":\"test-model\"}\n";
     out << "{\"type\":\"message\",\"id\":\"u1\",\"parentId\":\"m1\",\"message\":{\"role\":\"user\",\"content\":\"Hello **world**\"}}\n";
     out << "{\"type\":\"message\",\"id\":\"a1\",\"parentId\":\"u1\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"hmm\"},{\"type\":\"text\",\"text\":\"Answer\"},{\"type\":\"toolCall\",\"id\":\"t1\",\"name\":\"bash\",\"arguments\":{\"command\":\"ls\"}}]}}\n";
-    out << "{\"type\":\"message\",\"id\":\"tr1\",\"parentId\":\"a1\",\"message\":{\"role\":\"toolResult\",\"toolName\":\"bash\",\"isError\":false,\"content\":[{\"type\":\"text\",\"text\":\"file.txt\"}]}}\n";
+    out << "{\"type\":\"message\",\"id\":\"tr1\",\"parentId\":\"a1\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"t1\",\"toolName\":\"bash\",\"isError\":false,\"durationMs\":12,\"content\":[{\"type\":\"text\",\"text\":\"file.txt\"}]}}\n";
     f.close();
 
     ada::SessionInfo info;
@@ -73,11 +243,127 @@ int main(int argc, char **argv)
     CHECK(items[1]->thinking == QStringLiteral("hmm"));
     CHECK(items[2]->kind == ada::HistoryKind::Tool);
     CHECK(items[2]->toolPhase == ada::ToolPhase::Run);
-    CHECK(items[2]->toolTitle.contains(QStringLiteral("bash")));
+    CHECK(items[2]->toolTitle == QStringLiteral("bash"));
+    CHECK(items[2]->toolCallId == QStringLiteral("t1"));
+    CHECK(items[2]->toolBody == QStringLiteral("ls"));
     CHECK(items[3]->kind == ada::HistoryKind::Tool);
     CHECK(items[3]->toolPhase == ada::ToolPhase::Result);
+    CHECK(items[3]->toolTitle == QStringLiteral("bash"));
+    CHECK(items[3]->toolCallId == QStringLiteral("t1"));
+    CHECK(items[3]->toolDurationMs == 12);
     CHECK(items[3]->toolBody == QStringLiteral("file.txt"));
     CHECK(cursor.atEof());
+
+    // Lazy history load: metadata + lengths only, bodies hydrated on demand by entry offset.
+    {
+        ada::HistoryCursor lazyCursor(path);
+        CHECK(lazyCursor.isValid());
+        const auto lazyItems = lazyCursor.load(30, true);
+        CHECK(lazyItems.size() == 4);
+        CHECK(lazyItems[0]->lazy);
+        CHECK(lazyItems[0]->text.isEmpty());
+        CHECK(lazyItems[0]->textLength == QStringLiteral("Hello **world**").size());
+        CHECK(lazyItems[1]->lazy);
+        CHECK(lazyItems[1]->text.isEmpty());
+        CHECK(lazyItems[1]->thinking.isEmpty());
+        CHECK(lazyItems[1]->textLength == QStringLiteral("Answer").size());
+        CHECK(lazyItems[1]->thinkingLength == QStringLiteral("hmm").size());
+        CHECK(lazyItems[2]->lazy);
+        CHECK(lazyItems[2]->toolCallId == QStringLiteral("t1"));
+        CHECK(lazyItems[2]->toolBody.isEmpty());
+        CHECK(lazyItems[2]->toolBodyLength == QStringLiteral("ls").size());
+        CHECK(lazyItems[2]->entryOffset >= 0);
+        CHECK(lazyItems[2]->subIndex >= 0);
+        CHECK(lazyItems[3]->lazy);
+        CHECK(lazyItems[3]->toolCallId == QStringLiteral("t1"));
+        CHECK(lazyItems[3]->toolDurationMs == 12);
+        CHECK(lazyItems[3]->toolBody.isEmpty());
+        CHECK(lazyItems[3]->toolBodyLength == QStringLiteral("file.txt").size());
+
+        auto userMsg = std::make_shared<ada::ChatMessage>();
+        userMsg->role = ada::MsgRole::User;
+        userMsg->textLength = lazyItems[0]->textLength;
+        userMsg->lazyText = {path, lazyItems[0]->entryOffset, lazyItems[0]->entryId,
+                             lazyItems[0]->subIndex, true};
+        ada::hydrateMessageText(userMsg);
+        CHECK(userMsg->text == QStringLiteral("Hello **world**"));
+        CHECK(!userMsg->lazyText.pending);
+
+        auto assistantMsg = std::make_shared<ada::ChatMessage>();
+        assistantMsg->role = ada::MsgRole::Assistant;
+        assistantMsg->lazyText = {path, lazyItems[1]->entryOffset, lazyItems[1]->entryId,
+                                  lazyItems[1]->subIndex, true};
+        assistantMsg->lazyThinking = assistantMsg->lazyText;
+        ada::hydrateMessageText(assistantMsg);
+        CHECK(assistantMsg->text == QStringLiteral("Answer"));
+        CHECK(assistantMsg->thinking.isEmpty());
+        CHECK(assistantMsg->lazyThinking.pending);
+        ada::hydrateMessageThinking(assistantMsg);
+        CHECK(assistantMsg->thinking == QStringLiteral("hmm"));
+        ada::releaseLazyThinking(assistantMsg);
+        CHECK(assistantMsg->thinking.isEmpty());
+        CHECK(assistantMsg->lazyThinking.pending);
+
+        auto callMsg = std::make_shared<ada::ChatMessage>();
+        callMsg->role = ada::MsgRole::Tool;
+        callMsg->toolHasCall = true;
+        callMsg->toolCallLength = lazyItems[2]->toolBodyLength;
+        callMsg->lazyToolCall = {path, lazyItems[2]->entryOffset, lazyItems[2]->entryId,
+                                 lazyItems[2]->subIndex, true};
+        ada::hydrateToolCall(callMsg);
+        CHECK(callMsg->toolCallBody == QStringLiteral("ls"));
+        ada::releaseLazyTool(callMsg);
+        CHECK(callMsg->toolCallBody.isEmpty());
+        CHECK(callMsg->lazyToolCall.pending);
+
+        auto resultMsg = std::make_shared<ada::ChatMessage>();
+        resultMsg->role = ada::MsgRole::Tool;
+        resultMsg->toolHasResult = true;
+        resultMsg->toolResultLength = lazyItems[3]->toolBodyLength;
+        resultMsg->lazyToolResult = {path, lazyItems[3]->entryOffset, lazyItems[3]->entryId,
+                                     lazyItems[3]->subIndex, true};
+        ada::hydrateToolResult(resultMsg);
+        CHECK(resultMsg->toolResultBody == QStringLiteral("file.txt"));
+    }
+
+    // Session branches: leaves selectable via parentId, active = last entry.
+    {
+        const QString branchPath = dir.filePath(QStringLiteral("--tmp--/branches.jsonl"));
+        QFile bf(branchPath);
+        CHECK(bf.open(QIODevice::WriteOnly | QIODevice::Text));
+        QTextStream bout(&bf);
+        bout << "{\"type\":\"session\",\"version\":3,\"id\":\"branch-sess\",\"cwd\":\"/tmp\"}\n";
+        bout << "{\"type\":\"message\",\"id\":\"u1\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"root question\"}}\n";
+        bout << "{\"type\":\"message\",\"id\":\"a1\",\"parentId\":\"u1\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"root answer\"}]}}\n";
+        bout << "{\"type\":\"message\",\"id\":\"u2a\",\"parentId\":\"a1\",\"message\":{\"role\":\"user\",\"content\":\"branch A question\"}}\n";
+        bout << "{\"type\":\"message\",\"id\":\"a2a\",\"parentId\":\"u2a\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"branch A answer\"}]}}\n";
+        bout << "{\"type\":\"message\",\"id\":\"u2b\",\"parentId\":\"a1\",\"message\":{\"role\":\"user\",\"content\":\"branch B question\"}}\n";
+        bout << "{\"type\":\"message\",\"id\":\"a2b\",\"parentId\":\"u2b\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"branch B answer\"}]}}\n";
+        bf.close();
+        CHECK(ada::SessionHistory::activeLeafId(branchPath) == QStringLiteral("a2b"));
+        const auto branches = ada::SessionHistory::branches(branchPath);
+        CHECK(branches.size() == 2);
+        int activeCount = 0;
+        for (const auto &b : branches) {
+            if (b.active) {
+                ++activeCount;
+                CHECK(b.leafId == QStringLiteral("a2b"));
+                CHECK(b.preview == QStringLiteral("branch B question"));
+            }
+        }
+        CHECK(activeCount == 1);
+        const auto itemsA = ada::SessionHistory::branchItems(branchPath, QStringLiteral("a2a"));
+        bool sawA = false;
+        bool sawB = false;
+        for (const auto &it : itemsA) {
+            if (it && it->text.contains(QStringLiteral("branch A answer")))
+                sawA = true;
+            if (it && it->text.contains(QStringLiteral("branch B")))
+                sawB = true;
+        }
+        CHECK(sawA);
+        CHECK(!sawB);
+    }
 
     // ChatList mutations
     ada::ChatList list;

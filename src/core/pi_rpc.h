@@ -58,8 +58,9 @@ private:
     void handleLine(const QByteArray &line);
     void failAllPending(const QString &error);
     void appendStderr(const QByteArray &data);
+    void disposeProcess(int graceMs);
 
-    QProcess *m_process = nullptr;
+    std::unique_ptr<QProcess> m_process;
     QByteArray m_stdoutBuf;
     QByteArray m_stderr;
     QHash<QString, std::shared_ptr<Pending>> m_pending;

@@ -1,4 +1,5 @@
 #include "session_store.h"
+#include "i18n.h"
 
 #include "config.h"
 #include "util.h"
@@ -11,6 +12,7 @@
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <algorithm>
+#include <utility>
 
 namespace ada {
 
@@ -112,7 +114,7 @@ bool SessionStore::parseFile(const QString &path, SessionInfo *out)
                                 hasImage = true;
                         }
                         if (hasImage)
-                            text.prepend(QStringLiteral("[图片] "));
+                            text.prepend(T("[图片] ", "[Image] "));
                     }
                     text = text.simplified();
                     if (text.size() > 120)
@@ -127,7 +129,7 @@ bool SessionStore::parseFile(const QString &path, SessionInfo *out)
     if (!sawSession)
         return false;
     if (out)
-        *out = info;
+        *out = std::move(info);
     return true;
 }
 

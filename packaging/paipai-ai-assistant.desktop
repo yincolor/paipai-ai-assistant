@@ -9,4 +9,5 @@ Icon=paipai-ai-assistant
 Terminal=false
 Categories=Development;Utility;
 Keywords=AI;Agent;PI;Assistant;Paipai;派派;
+StartupWMClass=paipai-ai-assistant
 StartupNotify=true

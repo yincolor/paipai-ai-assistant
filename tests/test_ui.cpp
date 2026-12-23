@@ -1,8 +1,14 @@
 #include "core/chat_model.h"
+#include "core/i18n.h"
+#include "ui/message_bubble.h"
 #include "ui/virtual_chat_view.h"
+#include "ui/theme.h"
 
 #include <QApplication>
+#include <QImage>
+#include <QLabel>
 #include <QScrollBar>
+#include <QToolButton>
 #include <QTimer>
 
 #include <cstdio>
@@ -19,14 +25,53 @@ static void pump(int ms = 100)
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
+    ada::i18nSetLanguage(QStringLiteral("zh"));
+    CHECK(!ada::applyTheme(QStringLiteral("light")));
+    CHECK(!ada::isDarkTheme());
+    CHECK(ada::themeColors().userBar == QColor(0x16, 0xa3, 0x4a));
+    CHECK(ada::themeColors().userBg == QColor(0xe8, 0xf7, 0xec));
+    CHECK(ada::themeColors().errorColor == QColor(0xdc, 0x26, 0x26));
+    {
+        const QStringList iconNames = {
+            QStringLiteral("add"), QStringLiteral("chat"), QStringLiteral("chevrons-down"),
+            QStringLiteral("chevrons-left"), QStringLiteral("chevrons-right"),
+            QStringLiteral("chevrons-up"), QStringLiteral("close"), QStringLiteral("compact"),
+            QStringLiteral("copy"), QStringLiteral("delete"), QStringLiteral("edit"),
+            QStringLiteral("error"), QStringLiteral("file"), QStringLiteral("folder"),
+            QStringLiteral("image"), QStringLiteral("info"), QStringLiteral("new-session"),
+            QStringLiteral("paste"), QStringLiteral("plugin"), QStringLiteral("refresh"),
+            QStringLiteral("restart"), QStringLiteral("search"), QStringLiteral("send"),
+            QStringLiteral("settings"), QStringLiteral("statistics"), QStringLiteral("stop"),
+            QStringLiteral("terminal"), QStringLiteral("thinking"), QStringLiteral("tool"),
+            QStringLiteral("warning")};
+        for (const QString &name : iconNames)
+            CHECK(!ada::themeIcon(name).isNull());
+        CHECK(ada::applyTheme(QStringLiteral("dark")));
+        CHECK(ada::isDarkTheme());
+        CHECK(ada::themeColors().userBar == QColor(0x34, 0xd3, 0x99));
+        CHECK(ada::themeColors().userBg == QColor(0x14, 0x3a, 0x27));
+        for (const QString &name : iconNames)
+            CHECK(!ada::themeIcon(name).isNull());
+        CHECK(!ada::applyTheme(QStringLiteral("light")));
+        CHECK(!ada::isDarkTheme());
+    }
 
     ada::ChatList list;
     for (int i = 0; i < 200; ++i) {
         auto m = std::make_shared<ada::ChatMessage>();
         if (i % 5 == 0) {
             m->role = ada::MsgRole::Tool;
-            m->toolTitle = QStringLiteral("tool-%1 完成").arg(i);
-            m->toolBody = QStringLiteral("line1\nline2\nline3");
+            m->toolCallId = QStringLiteral("call-%1").arg(i);
+            m->toolName = QStringLiteral("tool-%1").arg(i);
+            m->toolHasCall = true;
+            m->toolCallBody = QStringLiteral("echo tool-%1").arg(i);
+            m->toolCallLength = m->toolCallBody.size();
+            m->toolHasResult = true;
+            m->toolResultBody = QStringLiteral("line1\nline2\nline3");
+            m->toolResultLength = m->toolResultBody.size();
+            m->toolDurationMs = 12;
+            m->toolError = (i % 10 == 0);
+            m->toolExpanded = m->toolError;
         } else if (i % 2 == 0) {
             m->role = ada::MsgRole::User;
             m->text = QStringLiteral("User message %1 with some text").arg(i);
@@ -49,6 +94,7 @@ int main(int argc, char **argv)
     CHECK(list.size() == 200);
     CHECK(view.visibleBubbleCount() > 0);
     CHECK(view.visibleBubbleCount() < 40); // virtualized: only visible + overscan
+    CHECK(view.cachedHeightEntries() >= list.size()); // per-width height cache populated
 
     QScrollBar *sb = view.verticalScrollBar();
     CHECK(sb->value() == sb->maximum());
@@ -76,6 +122,34 @@ int main(int argc, char **argv)
     CHECK(extraRect.isValid());
     CHECK(extraRect.bottom() <= view.viewport()->height());
     CHECK(sb->value() == sb->maximum());
+    // All bubbles are left-aligned and use the full content width (no width cap).
+    CHECK(extraRect.left() <= 8);
+    CHECK(extraRect.width() >= view.viewport()->width() - 40);
+    {
+        int userRow = -1;
+        int assistantRow = -1;
+        for (int r = list.size() - 1; r >= 0; --r) {
+            const QRect rect = view.rowViewportRect(r);
+            if (!rect.isValid())
+                continue;
+            if (list.at(r)->role == ada::MsgRole::User && userRow < 0)
+                userRow = r;
+            if (list.at(r)->role == ada::MsgRole::Assistant && assistantRow < 0)
+                assistantRow = r;
+            if (userRow >= 0 && assistantRow >= 0)
+                break;
+        }
+        CHECK(userRow >= 0);
+        CHECK(assistantRow >= 0);
+        const QRect ur = view.rowViewportRect(userRow);
+        const QRect ar = view.rowViewportRect(assistantRow);
+        CHECK(ur.left() <= 8);
+        CHECK(ar.left() <= 8);
+        CHECK(qAbs(ur.left() - ar.left()) <= 1);
+        CHECK(qAbs(ur.width() - ar.width()) <= 2);
+        CHECK(ur.width() >= view.viewport()->width() - 40);
+        CHECK(ar.width() >= view.viewport()->width() - 40);
+    }
 
     // Rapid resize should stay responsive and settle with last row fully visible.
     for (int i = 0; i < 12; ++i) {
@@ -84,10 +158,215 @@ int main(int argc, char **argv)
     }
     view.resize(820, 520);
     pump(220);
+    const int entriesBefore = view.cachedHeightEntries();
+    CHECK(entriesBefore >= list.size());
+    view.resize(640, 520);
+    pump(30);
+    view.resize(820, 520);
+    pump(80);
+    CHECK(view.cachedHeightEntries() >= entriesBefore);
     const QRect settledRect = view.rowViewportRect(list.size() - 1);
     CHECK(settledRect.isValid());
     CHECK(settledRect.bottom() <= view.viewport()->height());
     CHECK(sb->value() == sb->maximum());
+
+    // MessageBubble: merged tool card, lazy content, preview tiers, error styling, copy helpers.
+    {
+        auto labelContains = [](ada::MessageBubble &bubble, const QString &needle) {
+            for (QLabel *l : bubble.findChildren<QLabel *>()) {
+                if (l->text().contains(needle))
+                    return true;
+            }
+            return false;
+        };
+
+        auto call = std::make_shared<ada::ChatMessage>();
+        call->role = ada::MsgRole::Tool;
+        call->toolCallId = QStringLiteral("call_abc");
+        call->toolName = QStringLiteral("bash");
+        call->toolHasCall = true;
+        call->toolCallBody = QStringLiteral("ls -la");
+        call->toolCallLength = call->toolCallBody.size();
+        call->toolHasResult = true;
+        call->toolResultBody = QStringLiteral("file.txt");
+        call->toolResultLength = call->toolResultBody.size();
+        call->toolDurationMs = 12;
+        call->toolError = false;
+        ada::MessageBubble bubble;
+        bubble.resize(600, 320);
+        bubble.show();
+        bubble.setMessage(call);
+        pump(20);
+
+        CHECK(labelContains(bubble, QStringLiteral("工具调用")));
+        CHECK(!labelContains(bubble, QStringLiteral("call_abc")));
+        CHECK(labelContains(bubble, QStringLiteral("已完成")));
+        CHECK(labelContains(bubble, QStringLiteral("12ms")));
+        CHECK(labelContains(bubble, QStringLiteral("14字")));
+        CHECK(!labelContains(bubble, QStringLiteral("ls -la")));
+        CHECK(!labelContains(bubble, QStringLiteral("file.txt")));
+        QToolButton *toolToggle = bubble.findChild<QToolButton *>(QStringLiteral("toolToggle"));
+        CHECK(toolToggle != nullptr);
+        CHECK(toolToggle->text().contains(QStringLiteral("查看详情")));
+        toolToggle->click();
+        pump(20);
+        CHECK(labelContains(bubble, QStringLiteral("调用:")));
+        CHECK(labelContains(bubble, QStringLiteral("结果:")));
+        CHECK(labelContains(bubble, QStringLiteral("ls -la")));
+        CHECK(labelContains(bubble, QStringLiteral("file.txt")));
+        toolToggle->click();
+        pump(20);
+        CHECK(!labelContains(bubble, QStringLiteral("ls -la")));
+        CHECK(!labelContains(bubble, QStringLiteral("file.txt")));
+
+        // Error result: failed marker, red styling and expanded body when requested.
+        auto err = std::make_shared<ada::ChatMessage>();
+        err->role = ada::MsgRole::Tool;
+        err->toolCallId = QStringLiteral("call_err");
+        err->toolName = QStringLiteral("bash");
+        err->toolHasCall = true;
+        err->toolCallBody = QStringLiteral("false");
+        err->toolCallLength = 5;
+        err->toolHasResult = true;
+        err->toolResultBody = QStringLiteral("boom");
+        err->toolResultLength = 4;
+        err->toolDurationMs = 5;
+        err->toolError = true;
+        err->toolExpanded = true;
+        bubble.setMessage(err);
+        pump(20);
+        CHECK(labelContains(bubble, QStringLiteral("失败")));
+        CHECK(labelContains(bubble, QStringLiteral("boom")));
+        bool redStyled = false;
+        for (QLabel *l : bubble.findChildren<QLabel *>()) {
+            if (l->text().contains(QStringLiteral("工具调用")) &&
+                l->styleSheet().contains(ada::themeColors().errorColor.name()))
+                redStyled = true;
+        }
+        CHECK(redStyled);
+
+        // Tiered rendering: expanded tool body renders only first N chars until "显示全部".
+        auto huge = std::make_shared<ada::ChatMessage>();
+        huge->role = ada::MsgRole::Tool;
+        huge->toolCallId = QStringLiteral("call_big");
+        huge->toolName = QStringLiteral("bash");
+        huge->toolHasCall = true;
+        huge->toolCallBody = QStringLiteral("echo big");
+        huge->toolCallLength = huge->toolCallBody.size();
+        huge->toolHasResult = true;
+        huge->toolResultBody = QString(10000, QLatin1Char('A')) + QStringLiteral("END_MARKER");
+        huge->toolResultLength = huge->toolResultBody.size();
+        huge->toolDurationMs = 99;
+        huge->toolExpanded = true;
+        bubble.setMessage(huge);
+        pump(20);
+        CHECK(!labelContains(bubble, QStringLiteral("END_MARKER")));
+        QToolButton *toolMore = bubble.findChild<QToolButton *>(QStringLiteral("toolMore"));
+        CHECK(toolMore != nullptr);
+        CHECK(toolMore->isVisible());
+        CHECK(toolMore->text().contains(QStringLiteral("显示全部")));
+        toolMore->click();
+        pump(20);
+        CHECK(labelContains(bubble, QStringLiteral("END_MARKER")));
+        CHECK(!toolMore->isVisible());
+
+        // Thinking content is lazily created and previewed the same way.
+        auto think = std::make_shared<ada::ChatMessage>();
+        think->role = ada::MsgRole::Assistant;
+        think->text = QStringLiteral("answer");
+        think->thinking = QString(10000, QLatin1Char('T')) + QStringLiteral("THINK_END");
+        think->thinkingLength = think->thinking.size();
+        bubble.setMessage(think);
+        pump(20);
+        CHECK(!labelContains(bubble, QStringLiteral("THINK_END")));
+        QToolButton *thinkToggle = bubble.findChild<QToolButton *>(QStringLiteral("thinkToggle"));
+        CHECK(thinkToggle != nullptr);
+        CHECK(thinkToggle->isVisible());
+        thinkToggle->click();
+        pump(20);
+        CHECK(!labelContains(bubble, QStringLiteral("THINK_END")));
+        QToolButton *thinkMore = bubble.findChild<QToolButton *>(QStringLiteral("thinkMore"));
+        CHECK(thinkMore != nullptr);
+        CHECK(thinkMore->isVisible());
+        CHECK(thinkMore->text().contains(QStringLiteral("显示全部")));
+        thinkMore->click();
+        pump(20);
+        CHECK(labelContains(bubble, QStringLiteral("THINK_END")));
+        thinkToggle->click();
+        pump(20);
+        CHECK(!labelContains(bubble, QStringLiteral("THINK_END")));
+        CHECK(bubble.findChild<QLabel *>(QStringLiteral("thinkBody")) == nullptr);
+
+        // Copy helpers: selected text and full text.
+        auto plain = std::make_shared<ada::ChatMessage>();
+        plain->role = ada::MsgRole::Assistant;
+        plain->text = QStringLiteral("hello selectable world");
+        plain->markdown = std::make_shared<ada::IncrementalMarkdown>();
+        bubble.setMessage(plain);
+        pump(20);
+        QLabel *contentLabel = bubble.findChild<QLabel *>(QStringLiteral("contentLabel"));
+        CHECK(contentLabel != nullptr);
+        contentLabel->setSelection(6, 10);
+        pump(10);
+        CHECK(bubble.hasSelectedText());
+        CHECK(bubble.selectedText() == QStringLiteral("selectable"));
+        CHECK(bubble.fullTextForCopy() == QStringLiteral("hello selectable world"));
+
+        // Scheme C: all bubbles left-aligned; user has green bar + light green background.
+        bubble.resize(600, 260);
+        bubble.setMessage(plain);
+        pump(20);
+        QImage assistantImg(bubble.size(), QImage::Format_ARGB32_Premultiplied);
+        assistantImg.fill(Qt::transparent);
+        bubble.render(&assistantImg);
+        const QColor assistantLeft = assistantImg.pixelColor(2, bubble.height() / 2);
+        const QColor assistantMid = assistantImg.pixelColor(bubble.width() / 2, bubble.height() / 2);
+        const QColor assistantRight = assistantImg.pixelColor(bubble.width() - 3, bubble.height() / 2);
+        CHECK(assistantLeft != assistantMid);
+        CHECK(assistantRight == assistantMid);
+
+        auto userMsg = std::make_shared<ada::ChatMessage>();
+        userMsg->role = ada::MsgRole::User;
+        userMsg->text = QStringLiteral("my message");
+        bubble.setMessage(userMsg);
+        pump(20);
+        QImage userImg(bubble.size(), QImage::Format_ARGB32_Premultiplied);
+        userImg.fill(Qt::transparent);
+        bubble.render(&userImg);
+        const QColor userLeft = userImg.pixelColor(2, bubble.height() / 2);
+        const QColor userMid = userImg.pixelColor(bubble.width() / 2, bubble.height() / 2);
+        const QColor userRight = userImg.pixelColor(bubble.width() - 3, bubble.height() / 2);
+        CHECK(userLeft == ada::themeColors().userBar);
+        CHECK(userMid == ada::themeColors().userBg);
+        CHECK(userRight == userMid);
+
+        bubble.setMessage(err);
+        pump(20);
+        QImage errImg(bubble.size(), QImage::Format_ARGB32_Premultiplied);
+        errImg.fill(Qt::transparent);
+        bubble.render(&errImg);
+        const QColor errBar = errImg.pixelColor(2, bubble.height() / 2);
+        const QColor errMid = errImg.pixelColor(bubble.width() / 2, bubble.height() / 2);
+        CHECK(errBar != errMid);
+        CHECK(errBar.red() > errBar.green() && errBar.red() > errBar.blue());
+
+        // Runtime theme switch updates palette and bubble colors.
+        CHECK(ada::applyTheme(QStringLiteral("dark")));
+        bubble.setMessage(userMsg);
+        pump(20);
+        QImage darkUserImg(bubble.size(), QImage::Format_ARGB32_Premultiplied);
+        darkUserImg.fill(Qt::transparent);
+        bubble.render(&darkUserImg);
+        const QColor darkBar = darkUserImg.pixelColor(2, bubble.height() / 2);
+        const QColor darkBg = darkUserImg.pixelColor(bubble.width() / 2, bubble.height() / 2);
+        CHECK(darkBar == ada::themeColors().userBar);
+        CHECK(darkBg == ada::themeColors().userBg);
+        CHECK(darkBar != userLeft);
+        CHECK(darkBg != userMid);
+        CHECK(QApplication::palette().color(QPalette::Window) == ada::themeColors().window);
+        CHECK(!ada::applyTheme(QStringLiteral("light")));
+        CHECK(QApplication::palette().color(QPalette::Window) == ada::themeColors().window);
+    }
 
     std::printf("test_ui OK virtualized=%d/%d\n", view.visibleBubbleCount(), list.size());
     return 0;
