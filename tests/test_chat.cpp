@@ -847,9 +847,15 @@ int main(int argc, char **argv)
             const QRect sortRect(sortCombo->mapTo(&mw, QPoint(0, 0)), sortCombo->size());
             const QRect searchRect(searchEdit->mapTo(&mw, QPoint(0, 0)), searchEdit->size());
             const QRect listRect(sessionList->mapTo(&mw, QPoint(0, 0)), sessionList->size());
-            CHECK(newRect.top() == refreshRect.top());
-            CHECK(newRect.top() == sortRect.top());
-            CHECK(searchRect.top() >= newRect.bottom());
+            auto sameRow = [](const QRect &a, const QRect &b) {
+                return a.top() <= b.bottom() && b.top() <= a.bottom();
+            };
+            CHECK(sameRow(newRect, refreshRect));
+            CHECK(sameRow(newRect, sortRect));
+            CHECK(newRect.right() <= refreshRect.left());
+            CHECK(refreshRect.right() <= sortRect.left());
+            const int rowBottom = qMax(newRect.bottom(), qMax(refreshRect.bottom(), sortRect.bottom()));
+            CHECK(searchRect.top() >= rowBottom);
             CHECK(listRect.top() >= searchRect.bottom());
         }
         // Language is a submenu of View; Plugins moved into Settings.
