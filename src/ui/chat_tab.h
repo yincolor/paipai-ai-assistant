@@ -65,6 +65,8 @@ public:
     QString foldMode() const { return m_foldMode; }
     bool isHistoryLoading() const { return m_historyLoading; }
     QString sessionWorkingDirectory() const;
+    bool hasConversationHistory() const;
+    bool changeWorkingDirectory(const QString &dir);
     bool openTerminal();
     void abortAndClearQueue();
     void loadHistoryTail();
@@ -108,6 +110,7 @@ signals:
     void configChanged();
     void extensionStatusChanged(const QString &text);
     void extensionInteractionChanged(bool waiting);
+    void continueInDirectoryRequested(const QString &targetDir);
     void forkFinished(const QString &sourcePath, const QString &newPath,
                       bool deleteOld);
     void exportMarkdownRequested();
@@ -122,6 +125,7 @@ private slots:
     void onLoadOlder();
     void onSendClicked();
     void onAbortClicked();
+    void onCwdButtonClicked();
     void onProcessExited(bool normal, int exitCode);
     void onModelChanged(int index);
     void onThinkingChanged(int index);
@@ -162,6 +166,8 @@ private:
     void updateQueueUi();
     void restoreQueueFromResponse(const QJsonObject &data);
     void updateFindUi();
+    void updateExtensionStatusUi();
+    void updateCwdButton();
     void updateExtensionWidgetUi();
     void cancelPendingExtensionDialogs();
     void addFileReference(const QString &path);
@@ -218,7 +224,8 @@ private:
     QCheckBox *m_autoRetryCheck = nullptr;
     QLabel *m_statusLabel = nullptr;
     QLabel *m_statsLabel = nullptr;
-    QLabel *m_cwdLabel = nullptr;
+    QLabel *m_extensionStatusLabel = nullptr;
+    QToolButton *m_cwdButton = nullptr;
     QLabel *m_modelLabel = nullptr;
     QLabel *m_thinkingLabel = nullptr;
 

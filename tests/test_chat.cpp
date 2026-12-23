@@ -232,6 +232,11 @@ int main(int argc, char **argv)
         tab.sendPrompt();
         CHECK(waitFor([&]() { return tab.isAgentRunning(); }));
         CHECK(tab.steeringQueue().isEmpty());
+        QToolButton *cwdBtn = tab.findChild<QToolButton *>(QStringLiteral("cwdButton"));
+        CHECK(cwdBtn != nullptr);
+        CHECK(!cwdBtn->isEnabled());
+        CHECK(!cwdBtn->text().isEmpty());
+        CHECK(cwdBtn->toolTip().contains(tab.sessionWorkingDirectory()));
 
         tab.setPromptText(QStringLiteral("steer one"));
         tab.sendPrompt();
@@ -261,6 +266,7 @@ int main(int argc, char **argv)
         }));
         CHECK(tab.steeringQueue().isEmpty());
         CHECK(tab.followUpQueue().isEmpty());
+        CHECK(waitFor([&]() { return cwdBtn->isEnabled(); }));
         tab.setPromptText(QString());
 
         tab.compactContext();
@@ -339,6 +345,33 @@ int main(int argc, char **argv)
         }, 3000));
     }
 
+    // Working directory button: shows the per-tab directory; fresh sessions can
+    // switch directory (restarting pi there), while existing sessions must fork.
+    {
+        const QString cwdOne = dir.filePath(QStringLiteral("cwd-one"));
+        const QString cwdTwo = dir.filePath(QStringLiteral("cwd-two"));
+        QDir().mkpath(cwdOne);
+        QDir().mkpath(cwdTwo);
+        ada::AppConfig cwdCfg = cfg;
+        cwdCfg.cwd = cwdOne;
+        ada::ChatTab cwdTab(cwdCfg);
+        cwdTab.resize(700, 400);
+        cwdTab.show();
+        cwdTab.start();
+        CHECK(waitFor([&]() { return cwdTab.isProcessRunning(); }));
+        QToolButton *cwdBtn = cwdTab.findChild<QToolButton *>(QStringLiteral("cwdButton"));
+        CHECK(cwdBtn != nullptr);
+        CHECK(cwdBtn->isEnabled());
+        CHECK(cwdBtn->toolTip().contains(QDir(cwdOne).absolutePath()));
+        CHECK(cwdTab.sessionWorkingDirectory() == QDir(cwdOne).absolutePath());
+        CHECK(!cwdTab.hasConversationHistory());
+        CHECK(cwdTab.changeWorkingDirectory(cwdTwo));
+        CHECK(cwdTab.sessionWorkingDirectory() == QDir(cwdTwo).absolutePath());
+        CHECK(cwdBtn->toolTip().contains(QDir(cwdTwo).absolutePath()));
+        CHECK(waitFor([&]() { return cwdTab.isProcessRunning(); }));
+        cwdTab.stop();
+    }
+
     // Extension UI: persistent status/widget, non-modal dialog timeout and cleanup.
     {
         ada::ChatTab extTab(cfg, dir.filePath(QStringLiteral("sessions/--tmp--/ext.jsonl")));
@@ -355,6 +388,12 @@ int main(int argc, char **argv)
         }));
         CHECK(!extTab.extensionStatusText().contains(QChar(0x1B)));
         CHECK(!extTab.extensionStatusText().contains(QStringLiteral("[32m")));
+        {
+            QLabel *statusLabel = extTab.findChild<QLabel *>(QStringLiteral("extensionStatusLabel"));
+            CHECK(statusLabel != nullptr);
+            CHECK(statusLabel->isVisible());
+            CHECK(statusLabel->toolTip().contains(QStringLiteral("Extension status")));
+        }
         CHECK(!extTab.extensionWidgetText().contains(QChar(0x1B)));
         CHECK(!extTab.extensionWidgetText().contains(QStringLiteral("[1m")));
         CHECK(waitFor([&]() { return !extTab.isAgentRunning(); }));

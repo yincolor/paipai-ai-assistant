@@ -149,10 +149,6 @@ void MainWindow::buildUi()
     }
     setCentralWidget(m_splitter);
     statusBar()->showMessage(T("就绪", "Ready"), 2000);
-    m_extensionStatusLabel = new QLabel(this);
-    m_extensionStatusLabel->setTextFormat(Qt::PlainText);
-    m_extensionStatusLabel->setVisible(false);
-    statusBar()->addPermanentWidget(m_extensionStatusLabel);
 
     // Session actions live in the sidebar context menu; keep current-tab export/copy
     // actions under View instead of a separate top-level Session menu.
@@ -675,11 +671,13 @@ void MainWindow::addTab(ChatTab *tab)
     connect(tab, &ChatTab::notifyMessage, this, [this](const QString &msg, const QString &) {
         statusBar()->showMessage(msg, 5000);
     });
-    connect(tab, &ChatTab::extensionStatusChanged, this, [this, tab](const QString &text) {
-        if (tab == currentTab() && m_extensionStatusLabel) {
-            m_extensionStatusLabel->setText(text);
-            m_extensionStatusLabel->setVisible(!text.isEmpty());
-        }
+    connect(tab, &ChatTab::continueInDirectoryRequested, this, [this, tab](const QString &dir) {
+        if (!tab)
+            return;
+        const QString sourcePath = tab->sessionPath();
+        if (sourcePath.isEmpty())
+            return;
+        openForkSession(sourcePath, dir, false);
     });
     connect(tab, &ChatTab::sessionRenamed, this, [this](const QString &, const QString &) {
         QTimer::singleShot(300, this, &MainWindow::reloadSessions);
@@ -738,7 +736,6 @@ void MainWindow::onCloseTab(int index)
 void MainWindow::onCurrentTabChanged(int index)
 {
     Q_UNUSED(index);
-    updateExtensionStatusForCurrentTab();
     scheduleSaveConfig();
 }
 
@@ -1061,15 +1058,6 @@ void MainWindow::updateRecentSession(const QString &path)
     while (m_config.recentSessionFiles.size() > 10)
         m_config.recentSessionFiles.removeLast();
     saveConfig();
-}
-
-void MainWindow::updateExtensionStatusForCurrentTab()
-{
-    if (!m_extensionStatusLabel)
-        return;
-    const QString text = currentTab() ? currentTab()->extensionStatusText() : QString();
-    m_extensionStatusLabel->setText(text);
-    m_extensionStatusLabel->setVisible(!text.isEmpty());
 }
 
 void MainWindow::scheduleSaveConfig()

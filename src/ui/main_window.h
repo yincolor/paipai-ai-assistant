@@ -82,7 +82,6 @@ private:
     bool isPinned(const QString &path) const;
     void sortSessions();
     void updateRecentSession(const QString &path);
-    void updateExtensionStatusForCurrentTab();
 
     AppConfig m_config;
     QVector<SessionInfo> m_sessions;
@@ -111,7 +110,6 @@ private:
     QAction *m_zoomResetAct = nullptr;
     QTabWidget *m_tabs = nullptr;
     QLabel *m_placeholder = nullptr;
-    QLabel *m_extensionStatusLabel = nullptr;
     QTimer *m_saveTimer = nullptr;
     QPointer<PluginDialog> m_pluginDialog;
     ClipboardHistory *m_clipHistory = nullptr;

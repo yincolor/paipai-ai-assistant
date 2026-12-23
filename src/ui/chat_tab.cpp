@@ -20,8 +20,10 @@
 #include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QResizeEvent>
 #include <QInputDialog>
 #include <QDialog>
 #include <QLineEdit>
@@ -49,6 +51,41 @@
 
 namespace ada {
 namespace {
+class ElidedLabel : public QLabel {
+public:
+    explicit ElidedLabel(QWidget *parent = nullptr) : QLabel(parent) {}
+
+    void setFullText(const QString &text)
+    {
+        m_fullText = text;
+        setToolTip(text);
+        setAccessibleName(text);
+        updateElidedText();
+    }
+
+    QString fullText() const { return m_fullText; }
+
+protected:
+    void resizeEvent(QResizeEvent *event) override
+    {
+        QLabel::resizeEvent(event);
+        updateElidedText();
+    }
+
+private:
+    void updateElidedText()
+    {
+        const QString shown = m_fullText.isEmpty()
+                                  ? QString()
+                                  : fontMetrics().elidedText(m_fullText, Qt::ElideRight,
+                                                             qMax(0, width()));
+        if (QLabel::text() != shown)
+            QLabel::setText(shown);
+    }
+
+    QString m_fullText;
+};
+
 const int kInitialHistoryItems = 30;
 const int kOlderBatch = 30;
 const int kMaxHistoryLoaded = 300;
@@ -185,12 +222,16 @@ void ChatTab::buildUi()
     root->addLayout(top);
 
     auto *meta = new QHBoxLayout();
-    m_cwdLabel = new QLabel(this);
-    m_cwdLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    meta->addWidget(m_cwdLabel, 1);
+    m_extensionStatusLabel = new ElidedLabel(this);
+    m_extensionStatusLabel->setObjectName(QStringLiteral("extensionStatusLabel"));
+    m_extensionStatusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_extensionStatusLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    m_extensionStatusLabel->setMinimumWidth(0);
+    m_extensionStatusLabel->hide();
+    meta->addWidget(m_extensionStatusLabel, 1);
     m_statsLabel = new QLabel(this);
     m_statsLabel->setToolTip(T("会话 token / 成本统计", "Session token / cost stats"));
-    meta->addWidget(m_statsLabel);
+    meta->addWidget(m_statsLabel, 0, Qt::AlignRight);
     root->addLayout(meta);
 
     m_queueBar = new QWidget(this);
@@ -308,12 +349,29 @@ void ChatTab::buildUi()
     m_clearButton = setupToolButton(QStringLiteral("clearButton"), T("清空输入框内容", "Clear input"));
     m_findButton = setupToolButton(QStringLiteral("findButton"), T("在对话中查找..", "Find in conversation.."));
     m_terminalButton = setupToolButton(QStringLiteral("terminalButton"), T("打开终端", "Open terminal"));
+    m_cwdButton = new QToolButton(m_composerCard);
+    m_cwdButton->setObjectName(QStringLiteral("cwdButton"));
+    m_cwdButton->setAutoRaise(true);
+    m_cwdButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_cwdButton->setIconSize(QSize(16, 16));
+    m_cwdButton->setFixedHeight(30);
+    m_cwdButton->setMaximumWidth(320);
+    m_cwdButton->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+    m_cwdButton->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_cwdButton, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        QMenu menu;
+        QAction *copyAct = menu.addAction(T("复制工作目录路径", "Copy working directory path"));
+        QAction *chosen = menu.exec(m_cwdButton->mapToGlobal(pos));
+        if (chosen == copyAct)
+            QApplication::clipboard()->setText(sessionWorkingDirectory());
+    });
     toolRow->addWidget(m_imageButton);
     toolRow->addWidget(m_fileButton);
     toolRow->addWidget(m_pasteButton);
     toolRow->addWidget(m_clearButton);
     toolRow->addWidget(m_findButton);
     toolRow->addWidget(m_terminalButton);
+    toolRow->addWidget(m_cwdButton);
     toolRow->addStretch(1);
     m_followUpButton = new QPushButton(T("排队", "Follow up"), m_composerCard);
     m_followUpButton->setToolTip(T("在当前任务结束后再发送（Follow up）", "Queue to send after the current run finishes (Follow up)"));
@@ -327,6 +385,7 @@ void ChatTab::buildUi()
     root->addWidget(m_composerCard);
 
     connect(m_terminalButton, &QPushButton::clicked, this, &ChatTab::openTerminal);
+    connect(m_cwdButton, &QToolButton::clicked, this, &ChatTab::onCwdButtonClicked);
     connect(m_sendButton, &QPushButton::clicked, this, &ChatTab::onSendClicked);
     connect(m_followUpButton, &QPushButton::clicked, this, &ChatTab::sendFollowUp);
     connect(m_collapseAllButton, &QPushButton::clicked, this, &ChatTab::collapseAll);
@@ -582,6 +641,7 @@ void ChatTab::updateIcons()
     setButtonIcon(m_pasteButton, QStringLiteral("paste"), 18);
     setButtonIcon(m_clearButton, QStringLiteral("delete"), 18);
     setButtonIcon(m_terminalButton, QStringLiteral("terminal"), 18);
+    setButtonIcon(m_cwdButton, QStringLiteral("folder"), 16);
 }
 
 void ChatTab::retranslateUi()
@@ -634,6 +694,7 @@ void ChatTab::retranslateUi()
     }
     retranslateToolButton(m_findButton, T("在对话中查找..", "Find in conversation.."));
     retranslateToolButton(m_terminalButton, T("打开终端", "Open terminal"));
+    updateCwdButton();
     if (m_clearQueueButton)
         m_clearQueueButton->setText(T("清空队列", "Clear queue"));
     if (m_findEdit)
@@ -787,8 +848,8 @@ void ChatTab::updateUi()
         m_autoCompactCheck->setEnabled(alive);
     if (m_autoRetryCheck)
         m_autoRetryCheck->setEnabled(alive);
-    if (m_cwdLabel)
-        m_cwdLabel->setText(T("工作目录: ", "Working directory: ") + sessionWorkingDirectory());
+    updateExtensionStatusUi();
+    updateCwdButton();
     if (m_runningNotified != running) {
         m_runningNotified = running;
         emit runningChanged(running);
@@ -1141,6 +1202,13 @@ void ChatTab::restartPi()
     m_lastStreamThinking.clear();
     m_sendPending = false;
     m_state = std::make_unique<SessionState>();
+    if (!m_extensionStatuses.isEmpty()) {
+        m_extensionStatuses.clear();
+        emit extensionStatusChanged(QString());
+        updateExtensionStatusUi();
+    }
+    m_extensionWidgets.clear();
+    updateExtensionWidgetUi();
     m_rpc->setEventCallback([this](const QJsonObject &obj) { onEvent(obj); });
     startPi(m_sessionPath);
 }
@@ -1788,6 +1856,7 @@ void ChatTab::onProcessExited(bool normal, int exitCode)
     if (!m_extensionStatuses.isEmpty()) {
         m_extensionStatuses.clear();
         emit extensionStatusChanged(QString());
+        updateExtensionStatusUi();
     }
     m_extensionWidgets.clear();
     updateExtensionWidgetUi();
@@ -1810,6 +1879,113 @@ QString ChatTab::sessionWorkingDirectory() const
     if (cwd.isEmpty() || !QDir(cwd).exists())
         cwd = QDir::currentPath();
     return QDir(cwd).absolutePath();
+}
+
+bool ChatTab::hasConversationHistory() const
+{
+    if (m_historyLoading || m_loadingHistory)
+        return true;
+    if (!m_list)
+        return false;
+    for (int i = 0; i < m_list->size(); ++i) {
+        const ChatMessagePtr msg = m_list->at(i);
+        if (msg && msg->role != MsgRole::System)
+            return true;
+    }
+    return false;
+}
+
+bool ChatTab::changeWorkingDirectory(const QString &dir)
+{
+    if (!m_state || !m_rpc)
+        return false;
+    if (m_state->isRunning() || m_sendPending || m_state->compacting)
+        return false;
+    if (hasConversationHistory())
+        return false;
+    const QString target = QDir(dir).absolutePath();
+    if (dir.trimmed().isEmpty() || !QDir(target).exists())
+        return false;
+    const QString current = sessionWorkingDirectory();
+    if (target == current)
+        return true;
+    m_config.cwd = target;
+    // A fresh session has no conversation to preserve: drop the assigned/empty
+    // session path so pi starts a new session in the selected directory.
+    m_sessionPath.clear();
+    m_history.reset();
+    m_titleOverride.clear();
+    m_forkSource.clear();
+    m_deleteForkSource = false;
+    restartPi();
+    updateCwdButton();
+    return true;
+}
+
+void ChatTab::onCwdButtonClicked()
+{
+    if (!m_state || !m_rpc)
+        return;
+    if (m_state->isRunning() || m_sendPending || m_state->compacting)
+        return;
+    const QString current = sessionWorkingDirectory();
+    const QString dir = QFileDialog::getExistingDirectory(
+        this, T("选择新的工作目录", "Choose a new working directory"), current);
+    if (dir.isEmpty())
+        return;
+    const QString target = QDir(dir).absolutePath();
+    if (target == current)
+        return;
+    if (!hasConversationHistory()) {
+        if (!changeWorkingDirectory(target)) {
+            QMessageBox::warning(this, T("工作目录", "Working directory"),
+                                 T("无法切换工作目录", "Unable to change working directory"));
+        }
+        return;
+    }
+    if (m_sessionPath.isEmpty() || !QFileInfo::exists(m_sessionPath)) {
+        QMessageBox::warning(this, T("工作目录", "Working directory"),
+                             T("当前会话文件尚未保存，无法在其它目录继续",
+                               "The current session file is not saved yet; cannot continue in another directory"));
+        return;
+    }
+    const QMessageBox::StandardButton reply = QMessageBox::question(
+        this, T("在其它目录继续", "Continue in another directory"),
+        T("pi 会话创建后不能原地修改工作目录。\n\n将在以下目录创建派生会话并打开新标签页，原会话保留：\n%1\n\n是否继续？",
+          "A pi session's working directory cannot be changed in place.\n\nA derived session will be created in the selected directory and opened in a new tab; the original session stays open:\n%1\n\nContinue?")
+            .arg(target),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+    if (reply != QMessageBox::Yes)
+        return;
+    emit continueInDirectoryRequested(target);
+}
+
+void ChatTab::updateExtensionStatusUi()
+{
+    if (!m_extensionStatusLabel)
+        return;
+    const QString text = extensionStatusText();
+    static_cast<ElidedLabel *>(m_extensionStatusLabel)->setFullText(text);
+    m_extensionStatusLabel->setVisible(!text.isEmpty());
+}
+
+void ChatTab::updateCwdButton()
+{
+    if (!m_cwdButton)
+        return;
+    const QString full = sessionWorkingDirectory();
+    const bool canChange = m_state && m_rpc && !m_state->isRunning() && !m_sendPending &&
+                           !m_state->compacting;
+    m_cwdButton->setEnabled(canChange);
+    const QString shown = QFontMetrics(m_cwdButton->font()).elidedText(full, Qt::ElideMiddle, 240);
+    m_cwdButton->setText(shown);
+    QString tip = T("工作目录：", "Working directory: ") + full;
+    tip += QLatin1Char('\n');
+    tip += canChange ? T("点击选择新的工作目录", "Click to choose a new working directory")
+                     : T("会话运行中，无法切换工作目录", "Cannot change working directory while running");
+    m_cwdButton->setToolTip(tip);
+    m_cwdButton->setAccessibleName(T("工作目录：", "Working directory: ") + full);
+    m_cwdButton->setAccessibleDescription(tip);
 }
 
 bool ChatTab::openTerminal()
@@ -1961,6 +2137,7 @@ void ChatTab::handleExtensionUiRequest(const QJsonObject &record)
         else
             m_extensionStatuses.remove(key);
         emit extensionStatusChanged(extensionStatusText());
+        updateExtensionStatusUi();
         return;
     }
     if (method == QLatin1String("setWidget")) {
