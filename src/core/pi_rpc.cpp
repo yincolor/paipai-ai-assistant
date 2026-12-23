@@ -73,17 +73,27 @@ bool PiRpc::start(const QString &program, const QStringList &args, const QString
         if (err == QProcess::FailedToStart) {
             const QString msg = m_process ? m_process->errorString() : QStringLiteral("failed to start");
             failAllPending(QStringLiteral("pi start failed: ") + msg);
-            emit processExited(false, -1);
+            // During start() failure the caller (ChatTab::startPi) reports the
+            // single startup error; emitting processExited here would duplicate
+            // it and race with the failed-start cleanup.
+            if (!m_starting)
+                emit processExited(false, -1);
         }
     });
 
+    m_starting = true;
     m_process->start();
     if (!m_process->waitForStarted(3000)) {
         const QString msg = m_process->errorString();
         if (errorOut)
             *errorOut = msg;
+        m_starting = false;
+        m_stopping = true;
+        disposeProcess(100);
+        m_stopping = false;
         return false;
     }
+    m_starting = false;
     return true;
 }
 

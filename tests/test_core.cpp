@@ -123,6 +123,13 @@ int main(int argc, char **argv)
         CHECK(reloaded.sessionFoldMode(QStringLiteral("/tmp/sess.jsonl")) == QStringLiteral("collapsed"));
         CHECK(reloaded.sessionFoldMode(QStringLiteral("/tmp/other.jsonl")) == QStringLiteral("errors"));
         CHECK(reloaded.sessionFoldMode(QStringLiteral("/tmp/unknown.jsonl")) == QStringLiteral("errors"));
+        reloaded.removeSessionFoldMode(QStringLiteral("/tmp/sess.jsonl"));
+        CHECK(reloaded.sessionFoldMode(QStringLiteral("/tmp/sess.jsonl")) == QStringLiteral("errors"));
+        CHECK(reloaded.sessionFoldMode(QStringLiteral("/tmp/other.jsonl")) == QStringLiteral("errors"));
+        CHECK(reloaded.sessionFoldPrefs.size() == 1);
+        CHECK(QDir(QFileInfo(cfgPath).absolutePath())
+                  .entryList(QStringList{QStringLiteral("*.tmp*")}, QDir::Files)
+                  .isEmpty());
         QFile rf(cfgPath);
         CHECK(rf.open(QIODevice::ReadOnly));
         const QString savedText = QString::fromUtf8(rf.readAll());

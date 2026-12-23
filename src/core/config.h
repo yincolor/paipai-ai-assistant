@@ -33,6 +33,7 @@ struct AppConfig {
     QString effectiveSessionDir() const;
     QString sessionFoldMode(const QString &sessionPath) const;
     void setSessionFoldMode(const QString &sessionPath, const QString &mode);
+    void removeSessionFoldMode(const QString &sessionPath);
 };
 
 } // namespace ada

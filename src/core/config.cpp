@@ -6,6 +6,7 @@
 #include <QSaveFile>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QUuid>
 
 namespace ada {
 
@@ -99,7 +100,10 @@ bool AppConfig::save() const
     QDir().mkpath(QFileInfo(path).absolutePath());
     // Write via a fresh temporary file so stale duplicate sections from older
     // versions/tests are cleaned up and the file stays canonical.
-    const QString tmp = path + QStringLiteral(".tmp");
+    // Unique temporary file per save attempt so concurrent app instances do
+    // not remove or overwrite each other's staging file.
+    const QString tmp = path + QStringLiteral(".tmp.") +
+                        QUuid::createUuid().toString(QUuid::WithoutBraces);
     QFile::remove(tmp);
     bool ok = false;
     {
@@ -227,6 +231,19 @@ void AppConfig::setSessionFoldMode(const QString &sessionPath, const QString &mo
         }
     }
     sessionFoldPrefs.append(value);
+}
+
+void AppConfig::removeSessionFoldMode(const QString &sessionPath)
+{
+    if (sessionPath.isEmpty())
+        return;
+    const QString key = QString::fromLatin1(sessionPath.toUtf8().toBase64());
+    for (int i = sessionFoldPrefs.size() - 1; i >= 0; --i) {
+        const QString &entry = sessionFoldPrefs.at(i);
+        const int sep = entry.indexOf(QLatin1Char('|'));
+        if (sep > 0 && entry.left(sep) == key)
+            sessionFoldPrefs.removeAt(i);
+    }
 }
 
 } // namespace ada

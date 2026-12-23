@@ -646,6 +646,7 @@ void MainWindow::addTab(ChatTab *tab)
         if (SessionStore::remove(oldInfo)) {
             m_config.pinnedSessions.removeAll(oldPath);
             m_config.recentSessionFiles.removeAll(oldPath);
+            m_config.removeSessionFoldMode(oldPath);
             if (m_config.lastSessionFile == oldPath)
                 m_config.lastSessionFile.clear();
             saveConfig();
@@ -853,6 +854,7 @@ void MainWindow::deleteSession(const QString &path)
         QMessageBox::warning(this, T("删除会话", "Delete session"), T("删除失败", "Delete failed"));
     m_config.pinnedSessions.removeAll(path);
     m_config.recentSessionFiles.removeAll(path);
+    m_config.removeSessionFoldMode(path);
     if (m_config.lastSessionFile == path)
         m_config.lastSessionFile.clear();
     saveConfig();

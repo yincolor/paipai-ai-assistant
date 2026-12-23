@@ -67,6 +67,7 @@ private:
     quint64 m_nextId = 1;
     EventCallback m_eventCb;
     bool m_stopping = false;
+    bool m_starting = false;
 };
 
 } // namespace ada

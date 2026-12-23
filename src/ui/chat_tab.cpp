@@ -72,6 +72,15 @@ protected:
         updateElidedText();
     }
 
+    void changeEvent(QEvent *event) override
+    {
+        QLabel::changeEvent(event);
+        if (event->type() == QEvent::FontChange ||
+            event->type() == QEvent::ApplicationFontChange ||
+            event->type() == QEvent::StyleChange)
+            updateElidedText();
+    }
+
 private:
     void updateElidedText()
     {
@@ -732,6 +741,16 @@ void ChatTab::focusComposer()
 {
     if (m_composer)
         m_composer->setFocus();
+}
+
+void ChatTab::changeEvent(QEvent *event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::FontChange ||
+        event->type() == QEvent::ApplicationFontChange) {
+        updateCwdButton();
+        updateExtensionStatusUi();
+    }
 }
 
 void ChatTab::start()
