@@ -78,11 +78,11 @@ SIGTAG_PAYLOADSIZE = 1007
 
 REQUIRES = [
     "libc.so.6()(64bit)",
-    "libgtk-4.so.1()(64bit)",
-    "libglib-2.0.so.0()(64bit)",
-    "libgobject-2.0.so.0()(64bit)",
-    "libgio-2.0.so.0()(64bit)",
-    "libjson-glib-1.0.so.0()(64bit)",
+    "libstdc++.so.6()(64bit)",
+    "libgcc_s.so.1()(64bit)",
+    "libQt6Core.so.6()(64bit)",
+    "libQt6Gui.so.6()(64bit)",
+    "libQt6Widgets.so.6()(64bit)",
 ]
 
 
@@ -334,10 +334,10 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--summary", default="Desktop client for the PI coding agent")
     ap.add_argument("--description", default=(
-        "Paipai AI Assistant (派派AI助手) is a native GTK4 desktop client that talks to the "
+        "Paipai AI Assistant (派派AI助手) is a native Qt6 desktop client that talks to the "
         "PI coding agent over its RPC JSONL protocol. Features streaming chat, "
-        "tool call display, extension dialogs, session/model/thinking controls "
-        "and configuration persistence."))
+        "virtualized message list, tool call display, attachments, plugin management, "
+        "multi-session tabs and configuration persistence."))
     ap.add_argument("--license", dest="license_", default="AGPL-3.0-or-later")
     args = ap.parse_args()
     path, nfiles, payload_size, total = build_rpm(

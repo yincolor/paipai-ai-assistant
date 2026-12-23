@@ -73,16 +73,16 @@ Section: utils
 Priority: optional
 Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_SIZE}
-Depends: libc6, libgtk-4-1, libjson-glib-1.0-0, libglib2.0-0t64 | libglib2.0-0
+Depends: libc6, libstdc++6, libqt6core6, libqt6gui6, libqt6widgets6
 Maintainer: Paipai AI Assistant <noreply@example.com>
 Description: Desktop client for the PI coding agent
- Native GTK4 desktop client that talks to the PI coding agent over its RPC
- JSONL protocol. Supports streaming chat, tool call display, extension
- dialogs, session/model/thinking controls and configuration persistence.
+ Native Qt6 desktop client that talks to the PI coding agent over its RPC
+ JSONL protocol. Supports streaming chat, virtualized message list, tool call
+ display, attachments, plugin management, multi-session tabs and persistence.
 EOF
 
 mkdir -p "$DIST_DIR"
-rm -f "$DIST_DIR"/paipai-ai-assistant-* "$DIST_DIR"/SHA256SUMS
+rm -f "$DIST_DIR"/paipai-ai-assistant* "$DIST_DIR"/SHA256SUMS
 
 echo "==> Building .tar.gz"
 TGZ_NAME="paipai-ai-assistant-${VERSION}-linux-${RPM_ARCH}"

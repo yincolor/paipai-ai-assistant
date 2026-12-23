@@ -1,42 +1,41 @@
-#ifndef UI_BASH_PANEL_H
-#define UI_BASH_PANEL_H
+#pragma once
 
-#include <gtk/gtk.h>
-#include <json-glib/json-glib.h>
+#include <QWidget>
 
-typedef struct BashPanel BashPanel;
+class QCheckBox;
+class QLineEdit;
+class QPlainTextEdit;
+class QPushButton;
+class QToolButton;
 
-/* Send a bash command. Returns the generated request id (newly allocated;
- * caller owns) used to correlate streamed bash_execution_update events, or
- * NULL if the command could not be sent. */
-typedef char *(*BashPanelSendFn)(const char *command,
-                                 gboolean exclude_from_context,
-                                 gpointer user_data);
+namespace ada {
 
-/* Abort the currently running bash command. */
-typedef void (*BashPanelAbortFn)(gpointer user_data);
+class BashPanel : public QWidget {
+    Q_OBJECT
+public:
+    explicit BashPanel(QWidget *parent = nullptr);
 
-BashPanel *bash_panel_new(BashPanelSendFn send_fn, BashPanelAbortFn abort_fn,
-                          gpointer user_data);
+    void setRunning(bool running);
+    void appendOutput(const QString &delta, bool receivedOutput);
+    void appendStatusLine(const QString &line);
+    void finishResponse(bool success, bool cancelled, int exitCode, bool truncated,
+                        const QString &fullPath, const QString &error,
+                        qint64 elapsedMs, const QString &fallbackOutput);
 
-/* Root widget (owned by the panel; append to a container). */
-GtkWidget *bash_panel_widget(BashPanel *panel);
+signals:
+    void runRequested(const QString &command, bool excludeFromContext);
+    void abortRequested();
 
-/* Free panel bookkeeping. The widget must already be unparented or will be
- * destroyed with its window. Safe to call with NULL. */
-void bash_panel_destroy(BashPanel *panel);
+private:
+    QToolButton *m_toggle = nullptr;
+    QWidget *m_body = nullptr;
+    QLineEdit *m_command = nullptr;
+    QCheckBox *m_exclude = nullptr;
+    QPushButton *m_runButton = nullptr;
+    QPushButton *m_stopButton = nullptr;
+    QPlainTextEdit *m_output = nullptr;
+    bool m_running = false;
+    bool m_receivedOutput = false;
+};
 
-/* Route a bash_execution_update event (id + delta). */
-void bash_panel_handle_update(BashPanel *panel, const char *id,
-                              const char *delta);
-
-/* Route the final response of the bash command. `id` may be NULL to mean the
- * currently running command. */
-void bash_panel_handle_response(BashPanel *panel, const char *id,
-                                gboolean success, const char *error,
-                                JsonNode *data);
-
-/* Clear running state (e.g. after the PI client stops/exits). */
-void bash_panel_reset(BashPanel *panel);
-
-#endif /* UI_BASH_PANEL_H */
+} // namespace ada

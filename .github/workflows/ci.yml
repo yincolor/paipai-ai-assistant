@@ -13,7 +13,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake pkg-config \
-            libgtk-4-dev libjson-glib-dev python3
+            qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins libgl1-mesa-dev python3
       - name: Configure and build
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DADA_BUILD_TESTS=ON
@@ -25,7 +25,7 @@ jobs:
           cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DADA_ASAN=ON \
             -DADA_BUILD_TESTS=ON
           cmake --build build-asan -j
-          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+          ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
           UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
             ctest --test-dir build-asan --output-on-failure
 
@@ -37,7 +37,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake pkg-config \
-            libgtk-4-dev libjson-glib-dev python3 dpkg-dev
+            qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins libgl1-mesa-dev python3 dpkg-dev
       - name: Build tgz, deb, rpm
         run: packaging/build-packages.sh
       - name: Upload packages

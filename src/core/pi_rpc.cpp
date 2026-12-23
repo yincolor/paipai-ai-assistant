@@ -1,0 +1,253 @@
+#include "pi_rpc.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonParseError>
+#include <QProcessEnvironment>
+#include <QTimer>
+
+namespace ada {
+
+PiRpc::PiRpc(QObject *parent)
+    : QObject(parent)
+{
+}
+
+PiRpc::~PiRpc()
+{
+    m_stopping = true;
+    // Pending callbacks capture their owner (e.g. ChatTab). Do not invoke them
+    // while the owner is being torn down and QProcess drains buffered output.
+    m_pending.clear();
+    if (m_process) {
+        m_process->disconnect(this);
+        if (m_process->state() != QProcess::NotRunning) {
+            m_process->terminate();
+            if (!m_process->waitForFinished(500))
+                m_process->kill();
+            m_process->waitForFinished(500);
+        }
+        delete m_process;
+        m_process = nullptr;
+    }
+}
+
+bool PiRpc::start(const QString &program, const QStringList &args, const QString &cwd,
+                  QString *errorOut)
+{
+    if (m_process) {
+        m_stopping = true;
+        if (m_process->state() != QProcess::NotRunning) {
+            m_process->terminate();
+            if (!m_process->waitForFinished(400))
+                m_process->kill();
+            m_process->waitForFinished(400);
+        }
+        m_process->disconnect(this);
+        delete m_process;
+        m_process = nullptr;
+    }
+    m_stopping = false;
+    m_stdoutBuf.clear();
+    m_stderr.clear();
+    m_pending.clear();
+
+    m_process = new QProcess(this);
+    m_process->setProcessChannelMode(QProcess::SeparateChannels);
+    m_process->setProgram(program);
+    m_process->setArguments(args);
+    if (!cwd.isEmpty() && QDir(cwd).exists())
+        m_process->setWorkingDirectory(cwd);
+
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    const QFileInfo fi(program);
+    if (program.contains(QLatin1Char('/'))) {
+        const QString dir = fi.absolutePath();
+        const QString oldPath = env.value(QStringLiteral("PATH"));
+        env.insert(QStringLiteral("PATH"), oldPath.isEmpty() ? dir : dir + QLatin1Char(':') + oldPath);
+    }
+    m_process->setProcessEnvironment(env);
+
+    connect(m_process, &QProcess::readyReadStandardOutput, this, &PiRpc::onReadyReadStdout);
+    connect(m_process, &QProcess::readyReadStandardError, this, &PiRpc::onReadyReadStderr);
+    connect(m_process, &QProcess::finished, this, &PiRpc::onProcessFinished);
+    connect(m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError err) {
+        if (err == QProcess::FailedToStart) {
+            const QString msg = m_process ? m_process->errorString() : QStringLiteral("failed to start");
+            failAllPending(QStringLiteral("pi start failed: ") + msg);
+            emit processExited(false, -1);
+        }
+    });
+
+    m_process->start();
+    if (!m_process->waitForStarted(3000)) {
+        const QString msg = m_process->errorString();
+        if (errorOut)
+            *errorOut = msg;
+        return false;
+    }
+    return true;
+}
+
+void PiRpc::stop(int graceMs)
+{
+    if (!m_process || m_stopping)
+        return;
+    m_stopping = true;
+    if (m_process->state() == QProcess::NotRunning)
+        return;
+    m_process->terminate();
+    QProcess *proc = m_process;
+    QTimer::singleShot(graceMs, this, [proc]() {
+        if (proc && proc->state() != QProcess::NotRunning)
+            proc->kill();
+    });
+}
+
+bool PiRpc::isRunning() const
+{
+    return m_process && m_process->state() != QProcess::NotRunning;
+}
+
+bool PiRpc::request(const QString &type, const QJsonObject &payload, int timeoutMs,
+                    ResponseCallback cb, QString *outId)
+{
+    if (!isRunning())
+        return false;
+    const QString id = QStringLiteral("req-%1").arg(m_nextId++);
+    QJsonObject obj = payload;
+    obj.insert(QStringLiteral("id"), id);
+    obj.insert(QStringLiteral("type"), type);
+    const QByteArray line = QJsonDocument(obj).toJson(QJsonDocument::Compact) + '\n';
+    if (m_process->write(line) < 0)
+        return false;
+    auto pending = std::make_shared<Pending>();
+    pending->command = type;
+    pending->cb = std::move(cb);
+    m_pending.insert(id, pending);
+    if (outId)
+        *outId = id;
+    if (timeoutMs > 0) {
+        QTimer::singleShot(timeoutMs, this, [this, id]() {
+            auto it = m_pending.find(id);
+            if (it == m_pending.end())
+                return;
+            std::shared_ptr<Pending> p = it.value();
+            m_pending.erase(it);
+            if (p->cb) {
+                Response r;
+                r.success = false;
+                r.command = p->command;
+                r.error = QStringLiteral("command timed out");
+                p->cb(r);
+            }
+        });
+    }
+    return true;
+}
+
+bool PiRpc::sendRaw(const QString &type, const QString &id, const QJsonObject &payload)
+{
+    if (!isRunning())
+        return false;
+    QJsonObject obj = payload;
+    obj.insert(QStringLiteral("id"), id);
+    obj.insert(QStringLiteral("type"), type);
+    const QByteArray line = QJsonDocument(obj).toJson(QJsonDocument::Compact) + '\n';
+    return m_process->write(line) >= 0;
+}
+
+void PiRpc::onReadyReadStdout()
+{
+    if (!m_process)
+        return;
+    m_stdoutBuf += m_process->readAllStandardOutput();
+    while (true) {
+        int idx = m_stdoutBuf.indexOf('\n');
+        if (idx < 0) {
+            if (m_stdoutBuf.size() > 64 * 1024 * 1024)
+                m_stdoutBuf.clear();
+            break;
+        }
+        QByteArray line = m_stdoutBuf.left(idx);
+        m_stdoutBuf.remove(0, idx + 1);
+        if (line.endsWith('\r'))
+            line.chop(1);
+        if (!line.trimmed().isEmpty())
+            handleLine(line);
+    }
+}
+
+void PiRpc::onReadyReadStderr()
+{
+    if (!m_process)
+        return;
+    appendStderr(m_process->readAllStandardError());
+}
+
+void PiRpc::appendStderr(const QByteArray &data)
+{
+    m_stderr += data;
+    if (m_stderr.size() > 64 * 1024)
+        m_stderr.remove(0, m_stderr.size() - 64 * 1024);
+}
+
+void PiRpc::handleLine(const QByteArray &line)
+{
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(line, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return;
+    const QJsonObject obj = doc.object();
+    const QString type = obj.value(QStringLiteral("type")).toString();
+    if (type == QLatin1String("response")) {
+        const QString id = obj.value(QStringLiteral("id")).toString();
+        auto it = m_pending.find(id);
+        if (it == m_pending.end())
+            return;
+        std::shared_ptr<Pending> p = it.value();
+        m_pending.erase(it);
+        if (!p->cb)
+            return;
+        Response r;
+        r.success = obj.value(QStringLiteral("success")).toBool();
+        r.command = obj.value(QStringLiteral("command")).toString();
+        if (r.command.isEmpty())
+            r.command = p->command;
+        if (obj.contains(QStringLiteral("error")))
+            r.error = obj.value(QStringLiteral("error")).toString();
+        if (obj.contains(QStringLiteral("data")))
+            r.data = obj.value(QStringLiteral("data"));
+        p->cb(r);
+        return;
+    }
+    if (m_eventCb)
+        m_eventCb(obj);
+}
+
+void PiRpc::failAllPending(const QString &error)
+{
+    const auto pending = m_pending;
+    m_pending.clear();
+    for (const auto &p : pending) {
+        if (!p->cb)
+            continue;
+        Response r;
+        r.success = false;
+        r.command = p->command;
+        r.error = error;
+        p->cb(r);
+    }
+}
+
+void PiRpc::onProcessFinished(int exitCode, QProcess::ExitStatus status)
+{
+    if (m_process)
+        appendStderr(m_process->readAllStandardError());
+    failAllPending(QStringLiteral("pi process exited"));
+    if (!m_stopping)
+        emit processExited(status == QProcess::NormalExit, exitCode);
+}
+
+} // namespace ada
