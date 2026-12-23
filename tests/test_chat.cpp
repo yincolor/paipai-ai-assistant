@@ -16,6 +16,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -356,9 +357,26 @@ int main(int argc, char **argv)
         CHECK(!extTab.extensionWidgetText().contains(QStringLiteral("[1m")));
         CHECK(waitFor([&]() { return !extTab.isAgentRunning(); }));
 
+        bool sawWaiting = false;
+        bool sawWaitingCleared = false;
+        QObject::connect(&extTab, &ada::ChatTab::extensionInteractionChanged,
+                         [&](bool waiting) {
+                             if (waiting)
+                                 sawWaiting = true;
+                             else
+                                 sawWaitingCleared = true;
+                         });
         extTab.setPromptText(QStringLiteral("ext-dialog"));
         extTab.sendPrompt();
         CHECK(waitFor([&]() { return extTab.pendingExtensionDialogCount() == 1; }));
+        CHECK(sawWaiting);
+        CHECK(extTab.isWaitingForExtension());
+        {
+            QDialog *dlg = extTab.findChild<QDialog *>();
+            CHECK(dlg != nullptr);
+            CHECK(dlg->windowTitle().contains(QStringLiteral("Extension confirm")));
+            CHECK(dlg->windowTitle().contains(QStringLiteral(" — ")));
+        }
         CHECK(waitFor([&]() { return !extTab.isAgentRunning(); }));
 
         extTab.setPromptText(QStringLiteral("ext-timeout"));
@@ -367,6 +385,8 @@ int main(int argc, char **argv)
         CHECK(waitFor([&]() { return extTab.pendingExtensionDialogCount() == 1; }, 1500));
         extTab.stop();
         CHECK(extTab.pendingExtensionDialogCount() == 0);
+        CHECK(!extTab.isWaitingForExtension());
+        CHECK(sawWaitingCleared);
     }
 
     // Plugin dialog output: split UTF-8 chunks + ANSI/CR must not garble.

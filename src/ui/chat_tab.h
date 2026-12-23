@@ -89,6 +89,7 @@ public:
     QString extensionStatusText() const;
     QString extensionWidgetText() const;
     int pendingExtensionDialogCount() const;
+    bool isWaitingForExtension() const { return m_waitingForInteraction; }
     QStringList steeringQueue() const { return m_state ? m_state->steeringQueue : QStringList(); }
     QStringList followUpQueue() const { return m_state ? m_state->followUpQueue : QStringList(); }
 
@@ -105,6 +106,7 @@ signals:
     void sessionRenamed(const QString &path, const QString &name);
     void configChanged();
     void extensionStatusChanged(const QString &text);
+    void extensionInteractionChanged(bool waiting);
     void forkFinished(const QString &sourcePath, const QString &newPath,
                       bool deleteOld);
     void exportMarkdownRequested();
@@ -141,6 +143,7 @@ private:
     void requestCommands();
     void onEvent(const QJsonObject &record);
     void handleExtensionUiRequest(const QJsonObject &record);
+    void updateWaitingForInteraction();
     void handleAssistantMessageEnd(const QJsonObject &message);
     void updateStreamMessage();
     void updateUi();
@@ -252,6 +255,7 @@ private:
     QMap<QString, QString> m_extensionStatuses;
     QMap<QString, QStringList> m_extensionWidgets;
     QVector<QPointer<QDialog>> m_extensionDialogs;
+    bool m_waitingForInteraction = false;
 
     QTimer *m_streamTimer = nullptr;
     bool m_compactPending = false;

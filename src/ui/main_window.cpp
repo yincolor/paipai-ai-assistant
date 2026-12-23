@@ -437,10 +437,18 @@ void MainWindow::updateTabStatus(ChatTab *tab)
     const int idx = m_tabs->indexOf(tab);
     if (idx < 0)
         return;
+    const bool waiting = tab->isWaitingForExtension();
     const bool running = tab->isAgentRunning();
-    m_tabs->setTabIcon(idx, running ? themeIcon(QStringLiteral("restart")) : QIcon());
-    m_tabs->setTabToolTip(idx, running ? tab->title() + T("（运行中）", " (running)")
-                                       : tab->title());
+    if (waiting) {
+        m_tabs->setTabIcon(idx, themeIcon(QStringLiteral("warning")));
+        m_tabs->setTabToolTip(idx, tab->title() + T("（等待交互）", " (waiting for input)"));
+    } else if (running) {
+        m_tabs->setTabIcon(idx, themeIcon(QStringLiteral("restart")));
+        m_tabs->setTabToolTip(idx, tab->title() + T("（运行中）", " (running)"));
+    } else {
+        m_tabs->setTabIcon(idx, QIcon());
+        m_tabs->setTabToolTip(idx, tab->title());
+    }
 }
 
 ChatTab *MainWindow::openSession(const QString &path)
@@ -626,6 +634,13 @@ void MainWindow::addTab(ChatTab *tab)
     });
     connect(tab, &ChatTab::runningChanged, this, [this, tab](bool) {
         updateTabStatus(tab);
+    });
+    connect(tab, &ChatTab::extensionInteractionChanged, this, [this, tab](bool waiting) {
+        updateTabStatus(tab);
+        if (waiting && tab != currentTab()) {
+            statusBar()->showMessage(T("后台会话等待交互：", "Background session waiting for input: ")
+                                         + tab->title(), 5000);
+        }
     });
     connect(tab, &ChatTab::sessionPathChanged, this, [this](const QString &) {
         QTimer::singleShot(300, this, &MainWindow::reloadSessions);

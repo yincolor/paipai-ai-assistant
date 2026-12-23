@@ -1894,10 +1894,19 @@ int ChatTab::pendingExtensionDialogCount() const
 {
     int n = 0;
     for (const QPointer<QDialog> &dlg : m_extensionDialogs) {
-        if (dlg && dlg->isVisible())
+        if (dlg)
             ++n;
     }
     return n;
+}
+
+void ChatTab::updateWaitingForInteraction()
+{
+    const bool waiting = pendingExtensionDialogCount() > 0;
+    if (m_waitingForInteraction == waiting)
+        return;
+    m_waitingForInteraction = waiting;
+    emit extensionInteractionChanged(waiting);
 }
 
 void ChatTab::cancelPendingExtensionDialogs()
@@ -1908,6 +1917,7 @@ void ChatTab::cancelPendingExtensionDialogs()
             dlg->reject();
     }
     m_extensionDialogs.clear();
+    updateWaitingForInteraction();
 }
 
 void ChatTab::handleExtensionUiRequest(const QJsonObject &record)
@@ -1979,10 +1989,27 @@ void ChatTab::handleExtensionUiRequest(const QJsonObject &record)
     const QString title = record.value(QStringLiteral("title")).toString().isEmpty()
                               ? T("扩展请求", "Extension request")
                               : record.value(QStringLiteral("title")).toString();
+    const QString sessionLabel = this->title().trimmed().isEmpty()
+                                     ? T("会话", "Session")
+                                     : this->title().trimmed();
+    const QString dialogTitle = QStringLiteral("%1 — %2").arg(sessionLabel, title);
+    QWidget *dialogParent = window() ? window() : this;
+    auto makeDialog = [dialogParent, dialogTitle]() {
+        auto *dlg = new QDialog(dialogParent);
+        dlg->setWindowTitle(dialogTitle);
+        return dlg;
+    };
 
     auto registerDialog = [this](QDialog *dlg, int timeoutMs) {
         dlg->setAttribute(Qt::WA_DeleteOnClose, true);
         m_extensionDialogs.append(dlg);
+        connect(dlg, &QDialog::finished, this, [this, dlg]() {
+            for (int i = m_extensionDialogs.size() - 1; i >= 0; --i) {
+                if (m_extensionDialogs.at(i).data() == dlg)
+                    m_extensionDialogs.removeAt(i);
+            }
+            updateWaitingForInteraction();
+        });
         if (timeoutMs > 0) {
             QTimer::singleShot(timeoutMs, dlg, [dlg]() {
                 if (dlg)
@@ -1990,9 +2017,17 @@ void ChatTab::handleExtensionUiRequest(const QJsonObject &record)
             });
         }
         dlg->setModal(false);
+        const bool tabVisible = isVisible();
         dlg->show();
         dlg->raise();
-        dlg->activateWindow();
+        if (tabVisible) {
+            dlg->activateWindow();
+        } else {
+            // Background tab: draw attention without stealing focus from the
+            // session the user is currently working in.
+            QApplication::alert(window() ? window() : dlg, 0);
+        }
+        updateWaitingForInteraction();
     };
 
     auto addButtons = [](QDialog *dlg, QVBoxLayout *lay) {
@@ -2010,8 +2045,7 @@ void ChatTab::handleExtensionUiRequest(const QJsonObject &record)
     const int timeoutMs = record.value(QStringLiteral("timeout")).toInt(0);
 
     if (method == QLatin1String("select")) {
-        auto *dlg = new QDialog(this);
-        dlg->setWindowTitle(title);
+        auto *dlg = makeDialog();
         auto *lay = new QVBoxLayout(dlg);
         const QString message = record.value(QStringLiteral("message")).toString();
         if (!message.isEmpty()) {
@@ -2038,8 +2072,7 @@ void ChatTab::handleExtensionUiRequest(const QJsonObject &record)
         });
         registerDialog(dlg, timeoutMs);
     } else if (method == QLatin1String("confirm")) {
-        auto *dlg = new QDialog(this);
-        dlg->setWindowTitle(title);
+        auto *dlg = makeDialog();
         auto *lay = new QVBoxLayout(dlg);
         auto *lbl = new QLabel(record.value(QStringLiteral("message")).toString(), dlg);
         lbl->setWordWrap(true);
@@ -2065,8 +2098,7 @@ void ChatTab::handleExtensionUiRequest(const QJsonObject &record)
         });
         registerDialog(dlg, timeoutMs);
     } else if (method == QLatin1String("input")) {
-        auto *dlg = new QDialog(this);
-        dlg->setWindowTitle(title);
+        auto *dlg = makeDialog();
         auto *lay = new QVBoxLayout(dlg);
         const QString message = record.value(QStringLiteral("message")).toString();
         if (!message.isEmpty()) {
@@ -2088,8 +2120,7 @@ void ChatTab::handleExtensionUiRequest(const QJsonObject &record)
         });
         registerDialog(dlg, timeoutMs);
     } else if (method == QLatin1String("editor")) {
-        auto *dlg = new QDialog(this);
-        dlg->setWindowTitle(title);
+        auto *dlg = makeDialog();
         auto *lay = new QVBoxLayout(dlg);
         auto *edit = new QPlainTextEdit(dlg);
         edit->setPlainText(record.value(QStringLiteral("prefill")).toString());
