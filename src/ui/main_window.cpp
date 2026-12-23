@@ -35,6 +35,7 @@
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStatusBar>
@@ -207,8 +208,8 @@ void MainWindow::buildUi()
     });
 
     connect(m_search, &QLineEdit::textChanged, this, &MainWindow::onSearchChanged);
-    connect(m_newBtn, &QPushButton::clicked, this, &MainWindow::onNewSession);
-    connect(m_refreshBtn, &QPushButton::clicked, this, &MainWindow::onRefreshSessions);
+    connect(m_newBtn, &QToolButton::clicked, this, &MainWindow::onNewSession);
+    connect(m_refreshBtn, &QToolButton::clicked, this, &MainWindow::onRefreshSessions);
     connect(m_list, &QListWidget::customContextMenuRequested,
             this, &MainWindow::onSessionContextMenu);
     m_list->viewport()->installEventFilter(this);
@@ -642,8 +643,14 @@ void MainWindow::addTab(ChatTab *tab)
         }
         SessionInfo oldInfo;
         oldInfo.path = oldPath;
-        if (SessionStore::remove(oldInfo))
+        if (SessionStore::remove(oldInfo)) {
+            m_config.pinnedSessions.removeAll(oldPath);
+            m_config.recentSessionFiles.removeAll(oldPath);
+            if (m_config.lastSessionFile == oldPath)
+                m_config.lastSessionFile.clear();
+            saveConfig();
             statusBar()->showMessage(T("派生会话已创建，原会话已删除", "Derived session created; original session deleted"), 4000);
+        }
         QTimer::singleShot(300, this, &MainWindow::reloadSessions);
     });
     connect(tab, &ChatTab::titleChanged, this, [this, tab](const QString &title) {
@@ -806,7 +813,7 @@ void MainWindow::renameSession(const QString &path)
     }
     if (!tab)
         return;
-    QTimer::singleShot(200, tab, [tab, trimmed]() { tab->renameSession(trimmed); });
+    tab->renameSession(trimmed);
 }
 
 void MainWindow::deleteSession(const QString &path)
@@ -844,7 +851,10 @@ void MainWindow::deleteSession(const QString &path)
     info.path = path;
     if (!SessionStore::remove(info))
         QMessageBox::warning(this, T("删除会话", "Delete session"), T("删除失败", "Delete failed"));
-    m_config.lastSessionFile.clear();
+    m_config.pinnedSessions.removeAll(path);
+    m_config.recentSessionFiles.removeAll(path);
+    if (m_config.lastSessionFile == path)
+        m_config.lastSessionFile.clear();
     saveConfig();
     reloadSessions();
 }
@@ -977,14 +987,25 @@ void MainWindow::exportCurrentMarkdown()
         T("Markdown 文件 (*.md);;所有文件 (*)", "Markdown files (*.md);;All files (*)"));
     if (path.isEmpty())
         return;
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    const QByteArray data = tab->conversationMarkdown().toUtf8();
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) {
         QMessageBox::warning(this, T("导出失败", "Export failed"),
-                             T("无法写入文件: ", "Cannot write file: ") + path);
+                             T("无法写入文件: ", "Cannot write file: ") + path + QStringLiteral("\n") + f.errorString());
         return;
     }
-    f.write(tab->conversationMarkdown().toUtf8());
-    f.close();
+    if (f.write(data) != data.size()) {
+        const QString err = f.errorString();
+        f.cancelWriting();
+        QMessageBox::warning(this, T("导出失败", "Export failed"),
+                             T("写入文件失败: ", "Failed to write file: ") + path + QStringLiteral("\n") + err);
+        return;
+    }
+    if (!f.commit()) {
+        QMessageBox::warning(this, T("导出失败", "Export failed"),
+                             T("无法写入文件: ", "Cannot write file: ") + path + QStringLiteral("\n") + f.errorString());
+        return;
+    }
     statusBar()->showMessage(T("已导出会话到 ", "Session exported to ") + path, 4000);
 }
 

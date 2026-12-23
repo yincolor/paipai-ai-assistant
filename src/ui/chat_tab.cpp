@@ -320,6 +320,7 @@ void ChatTab::buildUi()
 
     m_composer = new QPlainTextEdit(m_composerCard);
     m_composer->setObjectName(QStringLiteral("composerEdit"));
+    m_composer->setFrameShape(QFrame::NoFrame);
     m_composer->setPlaceholderText(T("输入消息…（Enter 发送，Shift+Enter 换行）", "Type a message… (Enter to send, Shift+Enter for newline)"));
     m_composer->setFixedHeight(74);
     m_composer->setAcceptDrops(false);
@@ -383,14 +384,14 @@ void ChatTab::buildUi()
     composerLayout->addLayout(toolRow);
     root->addWidget(m_composerCard);
 
-    connect(m_terminalButton, &QPushButton::clicked, this, &ChatTab::openTerminal);
+    connect(m_terminalButton, &QToolButton::clicked, this, &ChatTab::openTerminal);
     connect(m_cwdButton, &QToolButton::clicked, this, &ChatTab::onCwdButtonClicked);
     connect(m_sendButton, &QPushButton::clicked, this, &ChatTab::onSendClicked);
     connect(m_followUpButton, &QPushButton::clicked, this, &ChatTab::sendFollowUp);
     connect(m_collapseAllButton, &QPushButton::clicked, this, &ChatTab::collapseAll);
     connect(m_compactButton, &QPushButton::clicked, this, &ChatTab::compactContext);
     connect(m_clearQueueButton, &QPushButton::clicked, this, &ChatTab::clearQueuedMessages);
-    connect(m_findButton, &QPushButton::clicked, this, &ChatTab::openFindBar);
+    connect(m_findButton, &QToolButton::clicked, this, &ChatTab::openFindBar);
     connect(m_findCloseButton, &QPushButton::clicked, this, [this]() {
         if (m_findBar)
             m_findBar->hide();
@@ -413,8 +414,8 @@ void ChatTab::buildUi()
             this, &ChatTab::onAutoCompactionToggled);
     connect(m_autoRetryCheck, &QCheckBox::toggled,
             this, &ChatTab::onAutoRetryToggled);
-    connect(m_pasteButton, &QPushButton::clicked, this, [this]() { showPasteMenu(); });
-    connect(m_imageButton, &QPushButton::clicked, this, [this]() {
+    connect(m_pasteButton, &QToolButton::clicked, this, [this]() { showPasteMenu(); });
+    connect(m_imageButton, &QToolButton::clicked, this, [this]() {
         const QStringList files = QFileDialog::getOpenFileNames(
             this, T("选择图片", "Choose images"), QString(),
             T("图片 (*.png *.jpg *.jpeg *.webp *.gif)", "Images (*.png *.jpg *.jpeg *.webp *.gif)"));
@@ -424,12 +425,12 @@ void ChatTab::buildUi()
                 QMessageBox::warning(this, T("附件", "Attachment"), err);
         }
     });
-    connect(m_fileButton, &QPushButton::clicked, this, [this]() {
+    connect(m_fileButton, &QToolButton::clicked, this, [this]() {
         const QString path = QFileDialog::getOpenFileName(this, T("选择文件", "Choose file"));
         if (!path.isEmpty())
             addFileReference(path);
     });
-    connect(m_clearButton, &QPushButton::clicked, this, [this]() {
+    connect(m_clearButton, &QToolButton::clicked, this, [this]() {
         if (m_composer)
             m_composer->clear();
         clearAttachments();
@@ -605,8 +606,20 @@ void ChatTab::rebuildAttachmentChips()
     m_attachBar->setVisible(!m_attachments.empty());
 }
 
+void ChatTab::updateComposerStyle()
+{
+    if (!m_composerCard)
+        return;
+    const ThemeColors &c = themeColors();
+    m_composerCard->setStyleSheet(QStringLiteral(
+        "QFrame#composerCard { background-color: %1; border: 1px solid %2; border-radius: 0px; }"
+        "QPlainTextEdit#composerEdit { background: transparent; border: none; }")
+        .arg(c.base.name(), c.border.name()));
+}
+
 void ChatTab::updateIcons()
 {
+    updateComposerStyle();
     auto setButtonIcon = [](QAbstractButton *btn, const QString &name, int iconSize = 16) {
         if (!btn)
             return;
@@ -739,6 +752,7 @@ void ChatTab::stop()
 
 void ChatTab::startPi(const QString &sessionPath)
 {
+    m_stateReady = false;
     QStringList parts = QProcess::splitCommand(m_config.piCommand.trimmed());
     if (parts.isEmpty())
         parts << QStringLiteral("pi");
@@ -774,6 +788,12 @@ void ChatTab::requestState()
             return;
         if (!resp.success) {
             appendSystemMessage(T("get_state 失败: ", "get_state failed: ") + resp.error, true);
+            if (m_hasPendingRename) {
+                emit notifyMessage(T("重命名失败: 无法读取会话状态", "Rename failed: unable to read session state"),
+                                   QStringLiteral("error"));
+                m_hasPendingRename = false;
+                m_pendingRename.clear();
+            }
             updateUi();
             return;
         }
@@ -790,6 +810,13 @@ void ChatTab::requestState()
             }
         }
         openForkState(data);
+        m_stateReady = true;
+        if (m_hasPendingRename) {
+            const QString pending = m_pendingRename;
+            m_hasPendingRename = false;
+            m_pendingRename.clear();
+            sendRenameRequest(pending);
+        }
         syncToolbarControls();
         refreshTitle();
         updateUi();
@@ -1188,6 +1215,9 @@ void ChatTab::restartPi()
     m_lastStreamText.clear();
     m_lastStreamThinking.clear();
     m_sendPending = false;
+    m_stateReady = false;
+    m_hasPendingRename = false;
+    m_pendingRename.clear();
     m_state = std::make_unique<SessionState>();
     if (!m_extensionStatuses.isEmpty()) {
         m_extensionStatuses.clear();
@@ -1226,9 +1256,11 @@ void ChatTab::sendInput(bool followUp)
         appendSystemMessage(T("当前正在处理上一条消息，请稍候", "Still sending the previous message; wait a moment"), true);
         return;
     }
-    const QString text = m_composer ? m_composer->toPlainText().trimmed() : QString();
+    const QString originalText = m_composer ? m_composer->toPlainText() : QString();
+    const QString text = originalText.trimmed();
     if (text.isEmpty() && m_attachments.empty())
         return;
+    const std::vector<Attachment> savedAttachments = m_attachments;
     const QString messageText = text.isEmpty() ? T("请看图片", "Please see the image(s)") : text;
     if (!text.isEmpty())
         historyRecord(text);
@@ -1245,9 +1277,9 @@ void ChatTab::sendInput(bool followUp)
 
     QJsonObject payload;
     payload.insert(QStringLiteral("message"), messageText);
-    if (!m_attachments.empty()) {
+    if (!savedAttachments.empty()) {
         QJsonArray images;
-        for (const Attachment &att : m_attachments) {
+        for (const Attachment &att : savedAttachments) {
             QJsonObject img;
             img.insert(QStringLiteral("type"), QStringLiteral("image"));
             img.insert(QStringLiteral("data"), QString::fromLatin1(att.base64));
@@ -1261,24 +1293,28 @@ void ChatTab::sendInput(bool followUp)
     if (running) {
         payload.insert(QStringLiteral("streamingBehavior"),
                        followUp ? QStringLiteral("followUp") : QStringLiteral("steer"));
-        const bool ok = m_rpc->request(QStringLiteral("prompt"), payload, 30000,
-                                       [this, followUp](const PiRpc::Response &resp) {
-            if (m_closing)
-                return;
-            if (!resp.success) {
-                appendSystemMessage((followUp ? T("排队失败: ", "Follow-up failed: ")
-                                              : T("引导失败: ", "Steer failed: ")) + resp.error, true);
-            } else {
-                const QString disposition = resp.data.toObject()
-                                                .value(QStringLiteral("disposition")).toString();
-                if (disposition == QLatin1String("handled"))
-                    appendSystemMessage(T("消息已被扩展处理", "Message handled by an extension"));
-            }
-            updateUi();
-        });
+        const bool ok = m_rpc->request(
+            QStringLiteral("prompt"), payload, 30000,
+            [this, followUp, msg, originalText, savedAttachments](const PiRpc::Response &resp) {
+                if (m_closing)
+                    return;
+                if (!resp.success) {
+                    rollbackFailedSend(msg, originalText, savedAttachments);
+                    appendSystemMessage((followUp ? T("排队失败: ", "Follow-up failed: ")
+                                                  : T("引导失败: ", "Steer failed: ")) + resp.error, true);
+                } else {
+                    const QString disposition = resp.data.toObject()
+                                                    .value(QStringLiteral("disposition")).toString();
+                    if (disposition == QLatin1String("handled"))
+                        appendSystemMessage(T("消息已被扩展处理", "Message handled by an extension"));
+                }
+                updateUi();
+            });
         if (!ok) {
+            rollbackFailedSend(msg, originalText, savedAttachments);
             appendSystemMessage((followUp ? T("排队失败: 进程不可用", "Follow-up failed: process unavailable")
                                           : T("引导失败: 进程不可用", "Steer failed: process unavailable")), true);
+            updateUi();
         }
         return;
     }
@@ -1286,26 +1322,66 @@ void ChatTab::sendInput(bool followUp)
     m_sendPending = true;
     m_state->status = AgentStatus::Running;
     updateUi();
-    const bool ok = m_rpc->request(QStringLiteral("prompt"), payload, 30000,
-                                   [this](const PiRpc::Response &resp) {
-        m_sendPending = false;
-        if (m_closing)
-            return;
-        if (!resp.success) {
-            m_state->status = AgentStatus::Idle;
-            appendSystemMessage(T("发送失败: ", "Send failed: ") + resp.error, true);
-        } else if (resp.data.toObject().value(QStringLiteral("disposition")).toString() ==
-                   QLatin1String("handled")) {
-            m_state->status = AgentStatus::Idle;
-        }
-        updateUi();
-    });
+    const bool ok = m_rpc->request(
+        QStringLiteral("prompt"), payload, 30000,
+        [this, msg, originalText, savedAttachments](const PiRpc::Response &resp) {
+            m_sendPending = false;
+            if (m_closing)
+                return;
+            if (!resp.success) {
+                m_state->status = AgentStatus::Idle;
+                rollbackFailedSend(msg, originalText, savedAttachments);
+                appendSystemMessage(T("发送失败: ", "Send failed: ") + resp.error, true);
+            } else if (resp.data.toObject().value(QStringLiteral("disposition")).toString() ==
+                       QLatin1String("handled")) {
+                m_state->status = AgentStatus::Idle;
+            }
+            updateUi();
+        });
     if (!ok) {
         m_sendPending = false;
         m_state->status = AgentStatus::Idle;
+        rollbackFailedSend(msg, originalText, savedAttachments);
         appendSystemMessage(T("发送失败: 进程不可用", "Send failed: process unavailable"), true);
         updateUi();
     }
+}
+
+void ChatTab::rollbackFailedSend(const ChatMessagePtr &msg, const QString &originalText,
+                                 const std::vector<Attachment> &savedAttachments)
+{
+    if (m_list && msg && m_list->indexOf(msg) >= 0)
+        m_list->remove(msg);
+    if (m_composer && !originalText.isEmpty()) {
+        const QString current = m_composer->toPlainText();
+        if (current.trimmed().isEmpty()) {
+            m_composer->setPlainText(originalText);
+        } else if (!current.contains(originalText)) {
+            m_composer->moveCursor(QTextCursor::End);
+            if (!current.isEmpty() && !current.endsWith(QLatin1Char('\n')))
+                m_composer->insertPlainText(QStringLiteral("\n"));
+            m_composer->insertPlainText(originalText);
+        }
+        m_composer->moveCursor(QTextCursor::End);
+    }
+    bool attachmentsChanged = false;
+    for (const Attachment &att : savedAttachments) {
+        if (m_attachments.size() >= 4)
+            break;
+        bool exists = false;
+        for (const Attachment &cur : m_attachments) {
+            if (cur.path == att.path && cur.base64 == att.base64) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            m_attachments.push_back(att);
+            attachmentsChanged = true;
+        }
+    }
+    if (attachmentsChanged)
+        rebuildAttachmentChips();
 }
 
 void ChatTab::restoreQueueFromResponse(const QJsonObject &data)
@@ -1581,6 +1657,20 @@ QString ChatTab::conversationMarkdown() const
 }
 
 void ChatTab::renameSession(const QString &name)
+{
+    if (!m_rpc || !m_rpc->isRunning()) {
+        emit notifyMessage(T("重命名失败: pi 进程未运行", "Rename failed: pi process is not running"), QStringLiteral("error"));
+        return;
+    }
+    if (!m_stateReady) {
+        m_pendingRename = name;
+        m_hasPendingRename = true;
+        return;
+    }
+    sendRenameRequest(name);
+}
+
+void ChatTab::sendRenameRequest(const QString &name)
 {
     if (!m_rpc || !m_rpc->isRunning()) {
         emit notifyMessage(T("重命名失败: pi 进程未运行", "Rename failed: pi process is not running"), QStringLiteral("error"));

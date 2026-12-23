@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QByteArray>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QSettings>
 #include <QStandardPaths>
 
@@ -146,12 +147,26 @@ bool AppConfig::save() const
         QFile::remove(tmp);
         return false;
     }
-    QFile::remove(path);
-    if (!QFile::rename(tmp, path)) {
+    QFile tmpFile(tmp);
+    if (!tmpFile.open(QIODevice::ReadOnly)) {
         QFile::remove(tmp);
         return false;
     }
-    return true;
+    const QByteArray data = tmpFile.readAll();
+    const bool readOk = tmpFile.error() == QFileDevice::NoError;
+    tmpFile.close();
+    QFile::remove(tmp);
+    if (!readOk)
+        return false;
+
+    QSaveFile out(path);
+    if (!out.open(QIODevice::WriteOnly))
+        return false;
+    if (out.write(data) != data.size()) {
+        out.cancelWriting();
+        return false;
+    }
+    return out.commit();
 }
 
 QString AppConfig::effectiveSessionDir() const

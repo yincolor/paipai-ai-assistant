@@ -150,6 +150,7 @@ private:
     void updateWaitingForInteraction();
     void handleAssistantMessageEnd(const QJsonObject &message);
     void updateStreamMessage();
+    void updateComposerStyle();
     void updateUi();
     void syncToolbarControls();
     void refreshTitle();
@@ -162,6 +163,9 @@ private:
     bool expandErrorsByDefault() const { return m_foldMode != QLatin1String("collapsed"); }
     void sendExtensionResponse(const QString &id, const QJsonObject &payload);
     void sendInput(bool followUp);
+    void rollbackFailedSend(const ChatMessagePtr &msg, const QString &originalText,
+                            const std::vector<Attachment> &savedAttachments);
+    void sendRenameRequest(const QString &name);
     void updateQueueUi();
     void restoreQueueFromResponse(const QJsonObject &data);
     void updateFindUi();
@@ -253,6 +257,9 @@ private:
     bool m_loadingHistory = false;
     bool m_historyLoading = false;
     int m_historyLoadItems = 0;
+    bool m_stateReady = false;
+    bool m_hasPendingRename = false;
+    QString m_pendingRename;
     bool m_closing = false;
     bool m_sendPending = false;
     bool m_runningNotified = false;

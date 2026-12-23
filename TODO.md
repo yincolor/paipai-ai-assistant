@@ -84,3 +84,7 @@
 - [+] CI 构建基准迁移到 Debian 12 容器（glibc 2.36、Qt 6.4），兼容 Debian 12/13 及更新发行版。
 - [+] 新增 AppImage 发布产物（内嵌 Qt 6.4、XCB/Wayland 平台插件与 SVG 插件），并在 Debian 13（无系统 Qt）容器中做冒烟测试。
 - [+] 修复 Ubuntu 24.04 不存在 `qt6-svg-plugins` 包导致的 `package-smoke` 失败。
+
+## 待办（未开始）
+
+- [-] 校验 Markdown 外链协议：仅允许 `http`/`https`/`mailto`，忽略 `file://` 等其它协议，避免外部链接被系统直接打开。

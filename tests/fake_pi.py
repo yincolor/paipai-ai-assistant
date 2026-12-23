@@ -127,6 +127,9 @@ def main():
         elif typ == "prompt":
             msg = req.get("message", "")
             behavior = req.get("streamingBehavior")
+            if msg.startswith("fail:"):
+                respond(rid, typ, False, error="fake prompt failure")
+                continue
             if hold_mode:
                 if behavior in ("steer", "followUp"):
                     if behavior == "steer":

@@ -226,6 +226,36 @@ int main(int argc, char **argv)
         tab.setPromptText(QString());
     }
 
+    // Failed send rolls back the optimistic user bubble and restores composer text.
+    {
+        int usersBefore = 0;
+        for (int i = 0; i < tab.chatList()->size(); ++i) {
+            if (auto m = tab.chatList()->at(i); m && m->role == ada::MsgRole::User)
+                ++usersBefore;
+        }
+        tab.setPromptText(QStringLiteral("fail: keep this text"));
+        tab.sendPrompt();
+        CHECK(waitFor([&]() {
+            return tab.promptText() == QStringLiteral("fail: keep this text") &&
+                   !tab.isAgentRunning();
+        }));
+        int usersAfter = 0;
+        bool sawFailure = false;
+        for (int i = 0; i < tab.chatList()->size(); ++i) {
+            auto m = tab.chatList()->at(i);
+            if (!m)
+                continue;
+            if (m->role == ada::MsgRole::User)
+                ++usersAfter;
+            if (m->role == ada::MsgRole::System &&
+                m->text.contains(QStringLiteral("fake prompt failure")))
+                sawFailure = true;
+        }
+        CHECK(usersAfter == usersBefore);
+        CHECK(sawFailure);
+        tab.setPromptText(QString());
+    }
+
     // Running interaction: steer / follow-up queues, queue clear, abort restore, compact.
     {
         tab.setPromptText(QStringLiteral("hold please"));
@@ -370,6 +400,35 @@ int main(int argc, char **argv)
         CHECK(cwdBtn->toolTip().contains(QDir(cwdTwo).absolutePath()));
         CHECK(waitFor([&]() { return cwdTab.isProcessRunning(); }));
         cwdTab.stop();
+    }
+
+    // Failed send also restores attachments; rename queued before state ready succeeds.
+    {
+        const QString pngPath = dir.filePath(QStringLiteral("fail-dot.png"));
+        QFile png(pngPath);
+        CHECK(png.open(QIODevice::WriteOnly));
+        const QByteArray pngData = QByteArray::fromBase64(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nGQAAAAASUVORK5CYII=");
+        CHECK(png.write(pngData) == pngData.size());
+        png.close();
+        ada::ChatTab failTab(cfg);
+        failTab.resize(700, 400);
+        failTab.show();
+        failTab.start();
+        CHECK(waitFor([&]() { return failTab.isProcessRunning(); }));
+        QString attachErr;
+        CHECK(failTab.addAttachment(pngPath, &attachErr));
+        CHECK(failTab.attachmentCount() == 1);
+        failTab.setPromptText(QStringLiteral("fail: keep attachment"));
+        failTab.sendPrompt();
+        CHECK(waitFor([&]() {
+            return failTab.promptText() == QStringLiteral("fail: keep attachment") &&
+                   failTab.attachmentCount() == 1 && !failTab.isAgentRunning();
+        }));
+        failTab.setPromptText(QString());
+        failTab.renameSession(QStringLiteral("renamed queued session"));
+        CHECK(waitFor([&]() { return failTab.title() == QStringLiteral("renamed queued session"); }));
+        failTab.stop();
     }
 
     // Extension UI: persistent status/widget, non-modal dialog timeout and cleanup.
@@ -737,10 +796,11 @@ int main(int argc, char **argv)
         CHECK(target != nullptr);
         list->scrollToItem(target);
         const QPoint pos = list->visualItemRect(target).center();
-        QMouseEvent press(QEvent::MouseButtonPress, QPointF(pos), Qt::LeftButton,
+        const QPointF globalPos = list->viewport()->mapToGlobal(pos);
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(pos), globalPos, Qt::LeftButton,
                           Qt::LeftButton, Qt::NoModifier);
         QCoreApplication::sendEvent(list->viewport(), &press);
-        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(pos), Qt::LeftButton,
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(pos), globalPos, Qt::LeftButton,
                             Qt::NoButton, Qt::NoModifier);
         QCoreApplication::sendEvent(list->viewport(), &release);
         QCoreApplication::processEvents(QEventLoop::AllEvents, 100);
