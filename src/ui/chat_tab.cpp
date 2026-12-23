@@ -219,7 +219,6 @@ void ChatTab::buildUi()
     findLayout->addWidget(m_findNextButton);
     findLayout->addWidget(m_findCloseButton);
     m_findBar->hide();
-    root->addWidget(m_findBar);
 
     m_chat = new VirtualChatView(m_list, this);
     m_chatStack = new QStackedWidget(this);
@@ -250,6 +249,8 @@ void ChatTab::buildUi()
     connect(m_chat, &VirtualChatView::loadOlderRequested, this, &ChatTab::onLoadOlder);
     connect(m_chat, &VirtualChatView::exportSessionRequested, this, &ChatTab::exportMarkdownRequested);
     connect(m_chat, &VirtualChatView::copySessionMarkdownRequested, this, &ChatTab::copyMarkdownRequested);
+
+    root->addWidget(m_findBar);
 
     m_attachBar = new QWidget(this);
     m_attachLayout = new QHBoxLayout(m_attachBar);
