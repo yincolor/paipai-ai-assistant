@@ -170,6 +170,32 @@ int main(int argc, char **argv)
     CHECK(settledRect.bottom() <= view.viewport()->height());
     CHECK(sb->value() == sb->maximum());
 
+    // Hidden views defer measurement and bubble creation until shown again.
+    {
+        const int entriesBeforeHide = view.cachedHeightEntries();
+        view.hide();
+        pump(30);
+        CHECK(view.visibleBubbleCount() == 0);
+        for (int i = 0; i < 5; ++i) {
+            auto hiddenMsg = std::make_shared<ada::ChatMessage>();
+            hiddenMsg->role = ada::MsgRole::User;
+            hiddenMsg->text = QStringLiteral("hidden append %1").arg(i);
+            list.append(hiddenMsg);
+        }
+        pump(30);
+        CHECK(view.cachedHeightEntries() == entriesBeforeHide);
+        view.show();
+        pump(150);
+        CHECK(view.visibleBubbleCount() > 0);
+        CHECK(view.cachedHeightEntries() >= entriesBeforeHide + 5);
+        view.scrollToBottom();
+        pump(80);
+        CHECK(view.verticalScrollBar()->value() == view.verticalScrollBar()->maximum());
+        const QRect hiddenTailRect = view.rowViewportRect(list.size() - 1);
+        CHECK(hiddenTailRect.isValid());
+        CHECK(hiddenTailRect.bottom() <= view.viewport()->height());
+    }
+
     // MessageBubble: merged tool card, lazy content, preview tiers, error styling, copy helpers.
     {
         auto labelContains = [](ada::MessageBubble &bubble, const QString &needle) {

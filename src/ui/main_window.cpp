@@ -260,6 +260,12 @@ void MainWindow::updateIcons()
         m_shortcutsAct->setIcon(themeIcon(QStringLiteral("info")));
     if (m_pluginsAct)
         m_pluginsAct->setIcon(themeIcon(QStringLiteral("plugin")));
+    if (m_tabs) {
+        for (int i = 0; i < m_tabs->count(); ++i) {
+            if (ChatTab *tab = qobject_cast<ChatTab *>(m_tabs->widget(i)))
+                updateTabStatus(tab);
+        }
+    }
 }
 
 void MainWindow::retranslateUi()
@@ -331,6 +337,7 @@ void MainWindow::retranslateUi()
                 const int idx = m_tabs->indexOf(tab);
                 if (idx >= 0)
                     m_tabs->setTabText(idx, tab->title());
+                updateTabStatus(tab);
             }
         }
     }
@@ -421,6 +428,19 @@ ChatTab *MainWindow::currentTab() const
     if (!m_tabs)
         return nullptr;
     return qobject_cast<ChatTab *>(m_tabs->currentWidget());
+}
+
+void MainWindow::updateTabStatus(ChatTab *tab)
+{
+    if (!m_tabs || !tab)
+        return;
+    const int idx = m_tabs->indexOf(tab);
+    if (idx < 0)
+        return;
+    const bool running = tab->isAgentRunning();
+    m_tabs->setTabIcon(idx, running ? themeIcon(QStringLiteral("restart")) : QIcon());
+    m_tabs->setTabToolTip(idx, running ? tab->title() + T("（运行中）", " (running)")
+                                       : tab->title());
 }
 
 ChatTab *MainWindow::openSession(const QString &path)
@@ -568,6 +588,7 @@ void MainWindow::addTab(ChatTab *tab)
     const int idx = m_tabs->addTab(tab, tab->title());
     m_tabs->setTabsClosable(true);
     m_tabs->setCurrentIndex(idx);
+    updateTabStatus(tab);
     tab->setClipboardHistory(m_clipHistory);
     connect(tab, &ChatTab::configChanged, this, [this, tab]() {
         const AppConfig cfg = tab->config();
@@ -599,8 +620,12 @@ void MainWindow::addTab(ChatTab *tab)
         const int i = m_tabs->indexOf(tab);
         if (i >= 0)
             m_tabs->setTabText(i, title);
+        updateTabStatus(tab);
         if (m_tabs->count() == 1)
             setWindowTitle(T("派派AI助手 - ", "Paipai AI Assistant - ") + title);
+    });
+    connect(tab, &ChatTab::runningChanged, this, [this, tab](bool) {
+        updateTabStatus(tab);
     });
     connect(tab, &ChatTab::sessionPathChanged, this, [this](const QString &) {
         QTimer::singleShot(300, this, &MainWindow::reloadSessions);

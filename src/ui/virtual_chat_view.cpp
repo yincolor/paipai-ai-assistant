@@ -2,6 +2,7 @@
 
 #include "message_bubble.h"
 
+#include <QHideEvent>
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QSet>
@@ -50,14 +51,6 @@ VirtualChatView::VirtualChatView(ChatList *list, QWidget *parent)
     connect(verticalScrollBar(), &QScrollBar::rangeChanged,
             this, &VirtualChatView::onScrollRangeChanged);
 
-    if (m_list && m_list->size() > 0) {
-        m_lastWidth = contentWidth();
-        m_heights.resize(m_list->size());
-        for (int i = 0; i < m_heights.size(); ++i)
-            m_heights[i] = measureRow(i, m_lastWidth);
-        rebuildPrefix();
-        updateScrollRange();
-    }
 }
 
 VirtualChatView::~VirtualChatView() = default;
@@ -100,6 +93,17 @@ void VirtualChatView::invalidateHeightCache(quint64 msgId)
     m_heightCache.remove(msgId);
 }
 
+void VirtualChatView::markRowDirty(int row)
+{
+    if (row < 0)
+        return;
+    m_dirtyRows.insert(row);
+    if (m_list) {
+        if (ChatMessagePtr msg = m_list->at(row))
+            invalidateHeightCache(msg->id);
+    }
+}
+
 int VirtualChatView::bubbleWidthForRow(int row, int contentWidth) const
 {
     Q_UNUSED(row);
@@ -138,6 +142,10 @@ int VirtualChatView::measureRow(int row, int width)
 
 void VirtualChatView::scheduleFullRelayout()
 {
+    if (m_suspended) {
+        m_forceFullRecompute = true;
+        return;
+    }
     if (!m_relayoutTimer)
         return;
     if (!m_relayoutTimer->isActive())
@@ -146,8 +154,14 @@ void VirtualChatView::scheduleFullRelayout()
 
 void VirtualChatView::recomputeAllHeights()
 {
+    if (m_suspended) {
+        m_forceFullRecompute = true;
+        return;
+    }
     if (!m_list)
         return;
+    m_forceFullRecompute = false;
+    m_dirtyRows.clear();
     const int n = m_list->size();
     const int cw = contentWidth();
     const QScrollBar *sb = verticalScrollBar();
@@ -177,7 +191,7 @@ void VirtualChatView::recomputeAllHeights()
 
 void VirtualChatView::relayoutVisibleRows(int width)
 {
-    if (!m_list || m_heights.isEmpty())
+    if (m_suspended || !m_list || m_heights.isEmpty())
         return;
     const int n = qMin(m_heights.size(), m_list->size());
     if (n <= 0)
@@ -278,6 +292,8 @@ void VirtualChatView::onModelCleared()
     clearWidgets();
     m_heights.clear();
     m_heightCache.clear();
+    m_dirtyRows.clear();
+    m_forceFullRecompute = false;
     m_prefix = QVector<qint64>(1, kTopMargin);
     m_lastWidth = contentWidth();
     updateScrollRange();
@@ -290,6 +306,10 @@ void VirtualChatView::onMessageAppended(int row)
 {
     if (!m_list || row < 0)
         return;
+    if (m_suspended) {
+        markRowDirty(row);
+        return;
+    }
     const int n = m_list->size();
     if (m_heights.size() < n) {
         const int old = m_heights.size();
@@ -314,6 +334,11 @@ void VirtualChatView::onMessagesAppended(int firstRow, int count)
 {
     if (!m_list || count <= 0)
         return;
+    if (m_suspended) {
+        for (int r = qMax(0, firstRow); r < firstRow + count; ++r)
+            markRowDirty(r);
+        return;
+    }
     const int n = m_list->size();
     const int cw = contentWidth();
     if (m_heights.size() < n) {
@@ -336,6 +361,10 @@ void VirtualChatView::onMessagesAppended(int firstRow, int count)
 void VirtualChatView::onAboutToPrepend(int count)
 {
     (void)count;
+    if (m_suspended) {
+        m_forceFullRecompute = true;
+        return;
+    }
     m_prepending = true;
     m_prependAnchor = verticalScrollBar()->value();
     m_prependOldTotal = totalHeight();
@@ -345,6 +374,11 @@ void VirtualChatView::onMessagesPrepended(int count)
 {
     if (!m_list)
         return;
+    if (m_suspended) {
+        m_forceFullRecompute = true;
+        m_dirtyRows.clear();
+        return;
+    }
     const int n = m_list->size();
     QVector<int> newHeights;
     newHeights.reserve(n);
@@ -367,7 +401,13 @@ void VirtualChatView::onMessagesPrepended(int count)
 
 void VirtualChatView::onMessageUpdated(int row)
 {
-    if (!m_list || row < 0 || row >= m_heights.size())
+    if (!m_list || row < 0)
+        return;
+    if (m_suspended) {
+        markRowDirty(row);
+        return;
+    }
+    if (row >= m_heights.size())
         return;
     if (ChatMessagePtr msg = m_list->at(row))
         invalidateHeightCache(msg->id);
@@ -381,6 +421,11 @@ void VirtualChatView::onMessageUpdated(int row)
 
 void VirtualChatView::onMessageRemoved(int row)
 {
+    if (m_suspended) {
+        m_forceFullRecompute = true;
+        m_dirtyRows.clear();
+        return;
+    }
     if (row < 0 || row >= m_heights.size())
         return;
     // Drop visible widgets; row indices shift, so clear and re-create lazily.
@@ -401,6 +446,10 @@ void VirtualChatView::onMessageRemoved(int row)
 
 void VirtualChatView::updateHeightForRow(int row)
 {
+    if (m_suspended) {
+        markRowDirty(row);
+        return;
+    }
     if (!m_list || row < 0 || row >= m_heights.size())
         return;
     if (ChatMessagePtr msg = m_list->at(row))
@@ -419,6 +468,8 @@ void VirtualChatView::updateHeightForRow(int row)
 void VirtualChatView::onScrollRangeChanged(int min, int max)
 {
     (void)min;
+    if (m_suspended)
+        return;
     const QScrollBar *sb = verticalScrollBar();
     if (m_stickBottom && !m_inUpdate) {
         const int target = max;
@@ -429,7 +480,7 @@ void VirtualChatView::onScrollRangeChanged(int min, int max)
 
 void VirtualChatView::onScrollValueChanged(int value)
 {
-    if (m_inUpdate)
+    if (m_inUpdate || m_suspended)
         return;
     const QScrollBar *sb = verticalScrollBar();
     if (value >= sb->maximum() - 2)
@@ -443,6 +494,8 @@ void VirtualChatView::onScrollValueChanged(int value)
 
 void VirtualChatView::updateVisible()
 {
+    if (m_suspended)
+        return;
     if (!m_list) {
         clearWidgets();
         return;
@@ -532,11 +585,18 @@ void VirtualChatView::relayoutAll()
     if (m_relayoutTimer)
         m_relayoutTimer->stop();
     m_heightCache.clear();
+    if (m_suspended) {
+        m_forceFullRecompute = true;
+        m_dirtyRows.clear();
+        return;
+    }
     recomputeAllHeights();
 }
 
 void VirtualChatView::scrollToRow(int row)
 {
+    if (m_suspended)
+        return;
     if (!m_list || row < 0 || row >= m_heights.size() || row + 1 >= m_prefix.size())
         return;
     const int target = static_cast<int>(m_prefix.at(row)) - 16;
@@ -547,6 +607,8 @@ void VirtualChatView::scrollToRow(int row)
 void VirtualChatView::scrollToBottom()
 {
     m_stickBottom = true;
+    if (m_suspended)
+        return;
     updateScrollRange();
     verticalScrollBar()->setValue(verticalScrollBar()->maximum());
     updateVisible();
@@ -569,6 +631,14 @@ void VirtualChatView::scrollToBottom()
 void VirtualChatView::resizeEvent(QResizeEvent *event)
 {
     QAbstractScrollArea::resizeEvent(event);
+    if (m_suspended) {
+        const int cw = contentWidth();
+        if (cw != m_lastWidth) {
+            m_forceFullRecompute = true;
+            m_dirtyRows.clear();
+        }
+        return;
+    }
     const int cw = contentWidth();
     if (cw != m_lastWidth) {
         m_lastWidth = cw;
@@ -587,10 +657,57 @@ void VirtualChatView::resizeEvent(QResizeEvent *event)
 void VirtualChatView::showEvent(QShowEvent *event)
 {
     QAbstractScrollArea::showEvent(event);
-    if (m_stickBottom)
+    if (!isVisible())
+        return;
+    if (m_suspended) {
+        m_suspended = false;
+        const int cw = contentWidth();
+        if (m_forceFullRecompute || m_lastWidth != cw) {
+            recomputeAllHeights();
+        } else {
+            const int n = m_list ? m_list->size() : 0;
+            if (m_heights.size() != n)
+                m_heights.resize(n);
+            const int w = contentWidth();
+            bool changed = false;
+            for (int r : m_dirtyRows) {
+                if (r >= 0 && r < n) {
+                    m_heights[r] = measureRow(r, w);
+                    changed = true;
+                }
+            }
+            m_dirtyRows.clear();
+            for (int r = 0; r < n; ++r) {
+                if (m_heights.at(r) <= 0) {
+                    m_heights[r] = measureRow(r, w);
+                    changed = true;
+                }
+            }
+            if (changed) {
+                rebuildPrefix();
+            }
+            updateScrollRange();
+            if (m_stickBottom)
+                verticalScrollBar()->setValue(verticalScrollBar()->maximum());
+            updateVisible();
+        }
+    } else if (m_stickBottom) {
         scrollToBottom();
-    else
+    } else {
         updateVisible();
+    }
+}
+
+void VirtualChatView::hideEvent(QHideEvent *event)
+{
+    QAbstractScrollArea::hideEvent(event);
+    m_suspended = true;
+    if (m_relayoutTimer && m_relayoutTimer->isActive()) {
+        m_relayoutTimer->stop();
+        m_forceFullRecompute = true;
+        m_dirtyRows.clear();
+    }
+    clearWidgets();
 }
 
 } // namespace ada

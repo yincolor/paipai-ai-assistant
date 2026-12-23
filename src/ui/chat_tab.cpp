@@ -783,7 +783,10 @@ void ChatTab::updateUi()
         m_autoRetryCheck->setEnabled(alive);
     if (m_cwdLabel)
         m_cwdLabel->setText(T("工作目录: ", "Working directory: ") + sessionWorkingDirectory());
-    emit runningChanged(running);
+    if (m_runningNotified != running) {
+        m_runningNotified = running;
+        emit runningChanged(running);
+    }
 }
 
 void ChatTab::refreshTitle()
@@ -1643,7 +1646,10 @@ void ChatTab::onEvent(const QJsonObject &record)
     } else if (type == QLatin1String("message_update")) {
         if (m_streamTimer && !m_streamTimer->isActive()) {
             const int len = m_state->streamText.size() + m_state->streamThinking.size();
-            const int delay = len > 64000 ? 160 : (len > 16000 ? 80 : 25);
+            int delay = len > 64000 ? 160 : (len > 16000 ? 80 : 25);
+            // Hidden tabs still keep the model up to date, but repaint less often.
+            if (!isVisible())
+                delay = qMax(delay, 250);
             m_streamTimer->start(delay);
         }
     } else if (type == QLatin1String("message_end")) {

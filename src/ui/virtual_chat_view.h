@@ -4,6 +4,7 @@
 
 #include <QAbstractScrollArea>
 #include <QHash>
+#include <QSet>
 #include <QTimer>
 #include <QVector>
 
@@ -39,6 +40,7 @@ signals:
 protected:
     void resizeEvent(QResizeEvent *event) override;
     void showEvent(QShowEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
 
 private slots:
     void onMessageAppended(int row);
@@ -67,6 +69,7 @@ private:
     void clearWidgets();
     void updateHeightForRow(int row);
     void invalidateHeightCache(quint64 msgId);
+    void markRowDirty(int row);
 
     ChatList *m_list = nullptr;
     std::unique_ptr<MessageBubble> m_measurer;
@@ -81,6 +84,9 @@ private:
     int m_prependAnchor = 0;
     int m_lastWidth = -1;
     bool m_inUpdate = false;
+    bool m_suspended = true;
+    bool m_forceFullRecompute = true;
+    QSet<int> m_dirtyRows;
 };
 
 } // namespace ada

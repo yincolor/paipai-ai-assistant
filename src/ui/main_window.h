@@ -64,6 +64,7 @@ private:
     ChatTab *currentTab() const;
     ChatTab *findTabByPath(const QString &path) const;
     void addTab(ChatTab *tab);
+    void updateTabStatus(ChatTab *tab);
     void renameSession(const QString &path);
     void deleteSession(const QString &path);
     void openSessionDir(const QString &path);

@@ -245,6 +245,7 @@ private:
     int m_historyLoadItems = 0;
     bool m_closing = false;
     bool m_sendPending = false;
+    bool m_runningNotified = false;
 
     QVector<int> m_findMatches;
     int m_findIndex = -1;
