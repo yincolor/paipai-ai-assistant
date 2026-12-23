@@ -126,7 +126,7 @@ ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:hal
 发布产物包含 `.tar.gz`、`.deb`、`.rpm` 与自包含 `.AppImage`：
 
 - CI / Release 在 **Debian 12** 容器中构建（Qt 6.4、glibc 2.36），生成的二进制兼容 Debian 12，以及 Debian 13 等更新发行版。
-- `.AppImage` 内嵌 Qt 6.4 运行库与 XCB / Wayland / SVG 插件，通过 `qt.conf` 与 AppRun hook 隔离宿主 Qt；在 Debian 13（系统 Qt 6.8）上运行时不会加载系统 Qt 6.8。
+- `.AppImage` 内嵌 Qt 6.4 运行库与 XCB / Wayland / SVG 插件，通过 `qt.conf` 与 AppRun hook 隔离宿主 Qt；在 Debian 13（系统 Qt 6.8）上运行时不会加载系统 Qt 6.8。仍依赖桌面系统基础库（glibc、fontconfig/freetype/harfbuzz、OpenGL/EGL、X11/Wayland 基础库）。
 - AppImage 首次构建会下载 `linuxdeploy` 与 `linuxdeploy-plugin-qt`，需要系统提供 `qmake6`、`qt6-wayland`、`qt6-svg-dev`。
 - 若目标系统未安装 FUSE2，可执行 `./paipai-ai-assistant-*.AppImage --appimage-extract-and-run`。
 
