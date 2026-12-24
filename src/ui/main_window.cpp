@@ -1,4 +1,5 @@
 #include "main_window.h"
+#include "core/app_log.h"
 #include "core/i18n.h"
 #include "app_icon.h"
 
@@ -802,7 +803,7 @@ void MainWindow::onSessionContextMenu(const QPoint &pos)
     const QString path = item->data(Qt::UserRole).toString();
     if (path.isEmpty())
         return;
-    QMenu menu(this);
+    QMenu menu;
     QAction *openDirAct = menu.addAction(themeIcon(QStringLiteral("folder")), T("打开所在目录", "Open containing directory"));
     QAction *forkAct = menu.addAction(themeIcon(QStringLiteral("restart")), T("在其它目录继续…", "Continue in another directory…"));
     QAction *branchAct = menu.addAction(themeIcon(QStringLiteral("chat")), T("查看分支…", "View branches…"));
@@ -811,7 +812,10 @@ void MainWindow::onSessionContextMenu(const QPoint &pos)
     menu.addSeparator();
     QAction *renameAct = menu.addAction(themeIcon(QStringLiteral("edit")), T("重命名会话", "Rename session"));
     QAction *deleteAct = menu.addAction(themeIcon(QStringLiteral("delete")), T("删除会话", "Delete session"));
+    QPointer<MainWindow> self(this);
     QAction *chosen = menu.exec(m_list->viewport()->mapToGlobal(pos));
+    if (!self || !chosen)
+        return;
     if (chosen == openDirAct)
         openSessionDir(path);
     else if (chosen == forkAct)

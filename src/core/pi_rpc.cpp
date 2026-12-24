@@ -1,4 +1,5 @@
 #include "pi_rpc.h"
+#include "app_log.h"
 #include "pi_locator.h"
 
 #include <QDir>
@@ -66,6 +67,7 @@ bool PiRpc::start(const QString &program, const QStringList &args, const QString
     connect(m_process.get(), &QProcess::errorOccurred, this, [this](QProcess::ProcessError err) {
         if (err == QProcess::FailedToStart) {
             const QString msg = m_process ? m_process->errorString() : QStringLiteral("failed to start");
+            logError(QStringLiteral("pi 进程启动错误: ") + msg);
             failAllPending(QStringLiteral("pi start failed: ") + msg);
             // During start() failure the caller (ChatTab::startPi) reports the
             // single startup error; emitting processExited here would duplicate
@@ -79,6 +81,8 @@ bool PiRpc::start(const QString &program, const QStringList &args, const QString
     m_process->start();
     if (!m_process->waitForStarted(3000)) {
         const QString msg = m_process->errorString();
+        logError(QStringLiteral("启动 pi 失败: program=%1 args=%2 cwd=%3 error=%4")
+                     .arg(program, args.join(QLatin1Char(' ')), cwd, msg));
         if (errorOut)
             *errorOut = msg;
         m_starting = false;
@@ -136,6 +140,7 @@ bool PiRpc::request(const QString &type, const QJsonObject &payload, int timeout
                 return;
             std::shared_ptr<Pending> p = it.value();
             m_pending.erase(it);
+            logWarning(QStringLiteral("pi RPC 请求超时: command=%1 id=%2").arg(p->command, id));
             if (p->cb) {
                 Response r;
                 r.success = false;
@@ -198,8 +203,11 @@ void PiRpc::handleLine(const QByteArray &line)
 {
     QJsonParseError err;
     const QJsonDocument doc = QJsonDocument::fromJson(line, &err);
-    if (err.error != QJsonParseError::NoError || !doc.isObject())
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        logWarning(QStringLiteral("pi RPC JSON 解析失败: error=%1 line=%2")
+                       .arg(err.errorString(), QString::fromUtf8(line.left(200))));
         return;
+    }
     const QJsonObject obj = doc.object();
     const QString type = obj.value(QStringLiteral("type")).toString();
     if (type == QLatin1String("response")) {
@@ -246,6 +254,12 @@ void PiRpc::onProcessFinished(int exitCode, QProcess::ExitStatus status)
 {
     if (m_process)
         appendStderr(m_process->readAllStandardError());
+    if (!m_stopping) {
+        logWarning(QStringLiteral("pi 进程退出: normal=%1 exitCode=%2 stderr=%3")
+                       .arg(status == QProcess::NormalExit ? QStringLiteral("true") : QStringLiteral("false"))
+                       .arg(exitCode)
+                       .arg(QString::fromLocal8Bit(m_stderr).trimmed()));
+    }
     failAllPending(QStringLiteral("pi process exited"));
     if (!m_stopping)
         emit processExited(status == QProcess::NormalExit, exitCode);

@@ -6,6 +6,9 @@
 #include "ui/pi_setup_dialog.h"
 
 #include <QApplication>
+#include <QContextMenuEvent>
+#include <QCoreApplication>
+#include <QMenu>
 #include <QImage>
 #include <QLabel>
 #include <QScrollBar>
@@ -466,6 +469,35 @@ int main(int argc, char **argv)
         CHECK(QApplication::palette().color(QPalette::Window) == ada::themeColors().window);
         CHECK(!ada::applyTheme(QStringLiteral("light")));
         CHECK(QApplication::palette().color(QPalette::Window) == ada::themeColors().window);
+
+        // Deleting a bubble while its context menu is open must not delete the
+        // stack-owned QMenu or touch the bubble after destruction.
+        auto *doomed = new ada::MessageBubble;
+        doomed->resize(400, 240);
+        doomed->show();
+        doomed->setMessage(plain);
+        pump(20);
+        bool menuOpened = false;
+        QTimer::singleShot(30, [&]() {
+            menuOpened = true;
+            QWidget *popup = QApplication::activePopupWidget();
+            doomed->deleteLater();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            if (popup) {
+                popup->close();
+            } else {
+                for (QWidget *w : QApplication::topLevelWidgets()) {
+                    if (qobject_cast<QMenu *>(w)) {
+                        w->close();
+                        break;
+                    }
+                }
+            }
+        });
+        QContextMenuEvent menuEvent(QContextMenuEvent::Mouse, QPoint(10, 10),
+                                    doomed->mapToGlobal(QPoint(10, 10)));
+        QApplication::sendEvent(doomed, &menuEvent);
+        CHECK(menuOpened);
     }
 
     std::printf("test_ui OK virtualized=%d/%d\n", view.visibleBubbleCount(), list.size());

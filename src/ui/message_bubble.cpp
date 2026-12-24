@@ -506,7 +506,11 @@ QString MessageBubble::fullTextForCopy()
 
 void MessageBubble::showContextMenu(QWidget *origin, QLabel *label, const QPoint &globalPos)
 {
-    QMenu menu(this);
+    // Keep the stack-owned menu parentless: while exec() runs a nested event
+    // loop, the bubble can be deleted by deleteLater() (e.g. when streaming
+    // updates scroll it out of the visible range). If the menu were a child of
+    // this bubble, QWidget::~QWidget would try to delete the stack object.
+    QMenu menu;
     QString sel = label && label->hasSelectedText() ? label->selectedText() : QString();
     if (sel.isEmpty())
         sel = selectedText();
@@ -518,11 +522,18 @@ void MessageBubble::showContextMenu(QWidget *origin, QLabel *label, const QPoint
                                              T("复制当前会话为 Markdown", "Copy current session as Markdown"));
     QAction *exportSessionAct = menu.addAction(themeIcon(QStringLiteral("file")),
                                                T("导出当前会话为 Markdown…", "Export current session as Markdown…"));
+    QPointer<MessageBubble> self(this);
     QAction *chosen = menu.exec(globalPos);
+    if (!chosen)
+        return;
     if (chosen == selAct) {
         if (!sel.isEmpty())
             QApplication::clipboard()->setText(sel);
-    } else if (chosen == allAct) {
+        return;
+    }
+    if (!self)
+        return;
+    if (chosen == allAct) {
         QApplication::clipboard()->setText(fullTextForCopy());
     } else if (chosen == copySessionAct) {
         emit copySessionMarkdownRequested();

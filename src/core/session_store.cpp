@@ -1,4 +1,5 @@
 #include "session_store.h"
+#include "app_log.h"
 #include "i18n.h"
 
 #include "config.h"
@@ -314,8 +315,10 @@ QVector<SessionInfo> SessionStore::scan(const QString &rootDir)
     if (rootDir.trimmed().isEmpty())
         return result;
     QDir root(rootDir);
-    if (!root.exists())
+    if (!root.exists()) {
+        logWarning(QStringLiteral("会话目录不存在: ") + rootDir);
         return result;
+    }
     const QStringList dirs = {rootDir};
     QStringList allDirs = dirs;
     for (const QFileInfo &sub : root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {

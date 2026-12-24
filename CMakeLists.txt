@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(paipai-ai-assistant VERSION 2.2.1 LANGUAGES C CXX)
+project(paipai-ai-assistant VERSION 2.2.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,6 +20,7 @@ add_library(ada_core STATIC
     third_party/md4c/entity.c
     third_party/simdjson/simdjson.cpp
     src/core/util.h
+    src/core/app_log.h src/core/app_log.cpp
     src/core/config.h src/core/config.cpp
     src/core/i18n.h src/core/i18n.cpp
     src/core/attachments.h src/core/attachments.cpp
@@ -53,6 +54,7 @@ add_executable(paipai-ai-assistant
     src/ui/pi_setup_dialog.h src/ui/pi_setup_dialog.cpp
 )
 target_link_libraries(paipai-ai-assistant PRIVATE ada_core Qt6::Widgets Qt6::Svg)
+target_compile_definitions(paipai-ai-assistant PRIVATE APP_VERSION="${PROJECT_VERSION}")
 
 enable_testing()
 add_executable(test_core tests/test_core.cpp)

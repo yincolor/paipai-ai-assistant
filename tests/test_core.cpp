@@ -1,4 +1,5 @@
 #include "core/attachments.h"
+#include "core/app_log.h"
 #include "core/config.h"
 #include "core/pi_locator.h"
 #include "core/util.h"
@@ -136,6 +137,29 @@ int main(int argc, char **argv)
         const QString savedText = QString::fromUtf8(rf.readAll());
         CHECK(!savedText.contains(QStringLiteral("[General]")));
         CHECK(savedText.contains(QStringLiteral("[%General]")));
+    }
+
+    // File logger honors ADA_LOG_FILE and writes timestamped levels.
+    {
+        QTemporaryDir logDir;
+        CHECK(logDir.isValid());
+        const QString logPath = logDir.filePath(QStringLiteral("app.log"));
+        const QByteArray oldLog = qgetenv("ADA_LOG_FILE");
+        qputenv("ADA_LOG_FILE", logPath.toUtf8());
+        CHECK(ada::appLogPath() == QDir::cleanPath(logPath));
+        ada::logInfo(QStringLiteral("log-test-info"));
+        ada::logError(QStringLiteral("log-test-error"));
+        if (oldLog.isEmpty())
+            qunsetenv("ADA_LOG_FILE");
+        else
+            qputenv("ADA_LOG_FILE", oldLog);
+        QFile lf(logPath);
+        CHECK(lf.open(QIODevice::ReadOnly));
+        const QByteArray logged = lf.readAll();
+        CHECK(logged.contains("log-test-info"));
+        CHECK(logged.contains("[INFO]"));
+        CHECK(logged.contains("log-test-error"));
+        CHECK(logged.contains("[ERROR]"));
     }
 
     // Pi command discovery and validation.

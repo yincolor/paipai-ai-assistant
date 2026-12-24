@@ -1,4 +1,5 @@
 #include "chat_tab.h"
+#include "core/app_log.h"
 #include "core/i18n.h"
 
 #include "clipboard_history.h"
@@ -368,11 +369,12 @@ void ChatTab::buildUi()
     m_cwdButton->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     m_cwdButton->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_cwdButton, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        const QString cwd = sessionWorkingDirectory();
         QMenu menu;
         QAction *copyAct = menu.addAction(T("复制工作目录路径", "Copy working directory path"));
         QAction *chosen = menu.exec(m_cwdButton->mapToGlobal(pos));
         if (chosen == copyAct)
-            QApplication::clipboard()->setText(sessionWorkingDirectory());
+            QApplication::clipboard()->setText(cwd);
     });
     toolRow->addWidget(m_imageButton);
     toolRow->addWidget(m_fileButton);
@@ -787,6 +789,8 @@ void ChatTab::startPi(const QString &sessionPath)
 
     QString err;
     if (!m_rpc->start(program, args, cwd, &err)) {
+        logError(QStringLiteral("ChatTab 启动 pi 失败: program=%1 args=%2 cwd=%3 error=%4")
+                     .arg(program, args.join(QLatin1Char(' ')), cwd, err));
         appendSystemMessage(T("启动 pi 失败: ", "Failed to start pi: ") + err, true);
         updateUi();
         return;
@@ -925,6 +929,8 @@ void ChatTab::refreshTitle()
 
 void ChatTab::appendSystemMessage(const QString &text, bool error)
 {
+    if (error)
+        logError(QStringLiteral("ChatTab: ") + text);
     auto msg = std::make_shared<ChatMessage>();
     msg->role = MsgRole::System;
     msg->text = error ? T("[错误] ", "[Error] ") + text : text;
@@ -2806,7 +2812,7 @@ void ChatTab::showPasteMenu()
         if (!current.isEmpty())
             m_clipHistory->pushText(current);
     }
-    QMenu menu(this);
+    QMenu menu;
     QAction *titleAct = menu.addAction(T("剪贴板历史", "Clipboard history"));
     titleAct->setEnabled(false);
     const QStringList entries = m_clipHistory->entries();
