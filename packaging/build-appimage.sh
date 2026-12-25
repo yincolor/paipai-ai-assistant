@@ -70,6 +70,21 @@ export QT_QPA_PLATFORM_PLUGIN_PATH="$_ada_appdir/usr/plugins/platforms"
 unset _ada_appdir
 HOOK
 
+# Qt6Network links against GSSAPI/Kerberos, which in turn needs libcom_err.
+# linuxdeploy's excludelist leaves libcom_err to the host, but minimal systems
+# (including the Debian 13 smoke image) may not have it installed. Bundle it
+# explicitly so the AppImage stays self-contained.
+LIBCOM_ERR="$(ldconfig -p 2>/dev/null | awk '$1 == "libcom_err.so.2" { print $NF; exit }')"
+if [ -z "$LIBCOM_ERR" ]; then
+    LIBCOM_ERR="$(find /lib /usr/lib /lib64 /usr/lib64 -name 'libcom_err.so.2' -print -quit 2>/dev/null || true)"
+fi
+if [ -z "$LIBCOM_ERR" ] || [ ! -e "$LIBCOM_ERR" ]; then
+    echo "error: libcom_err.so.2 not found on build host" >&2
+    exit 1
+fi
+mkdir -p "$APPDIR/usr/lib"
+cp -L "$LIBCOM_ERR" "$APPDIR/usr/lib/libcom_err.so.2"
+
 APPIMAGE_NAME="paipai-ai-assistant-${VERSION}-${ARCH}.AppImage"
 rm -f "$DIST_DIR/$APPIMAGE_NAME"
 
@@ -100,6 +115,7 @@ require_bundled() {
 }
 require_bundled 'libQt6Core.so.6*'
 require_bundled 'libQt6Svg.so.6*'
+require_bundled 'libcom_err.so.2*'
 require_bundled 'libqsvg.so'
 require_bundled 'libqxcb.so'
 require_bundled 'libqoffscreen.so'

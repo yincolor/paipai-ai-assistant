@@ -79,7 +79,7 @@
 - **应用内通知**：保存设置、导出/复制会话、插件更新、后台等待交互及错误提示等临时消息，以主窗口右上角可关闭的 Toast 显示，按固定时间自动消失，支持多条纵向堆叠与悬停暂停。
 
 ### 配置
-- 当前版本：**v2.3.0**。
+- 当前版本：**v2.3.1**。
 - 配置文件：`~/.config/paipai-ai-assistant/config.ini`（兼容旧 GTK 格式 `[general]`/`[General]`）。
 - 支持 `font_size`、`window_width`、`window_height`、`pi_command`、`cwd`、`language`、
   `splitter_sizes`、`model_provider`、`model_id`、`thinking_level`、

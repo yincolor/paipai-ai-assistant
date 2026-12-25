@@ -137,6 +137,7 @@ jobs:
           ROOT=/tmp/appimage-extract/squashfs-root
           find "$ROOT" -name 'libQt6Core.so.6*' | grep -q .
           find "$ROOT" -name 'libQt6Svg.so.6*' | grep -q .
+          find "$ROOT" -name 'libcom_err.so.2*' | grep -q .
           find "$ROOT" -name 'libqsvg.so' | grep -q .
           find "$ROOT" -name 'libqxcb.so' | grep -q .
           find "$ROOT" -name 'libqoffscreen.so' | grep -q .
