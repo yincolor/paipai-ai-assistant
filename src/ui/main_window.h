@@ -9,7 +9,6 @@
 #include <QVector>
 
 class QAction;
-class QComboBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -26,6 +25,7 @@ namespace ada {
 class ChatTab;
 class ClipboardHistory;
 class PluginDialog;
+class ToastCenter;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -52,8 +52,9 @@ private slots:
 private:
     void buildUi();
     void retranslateUi();
-    void updateThemeUi();
     void updateIcons();
+    void updateSortUi();
+    void setSessionSort(const QString &mode);
     void reloadSessions();
     void scheduleReloadSessions();
     void onScanFinished(quint64 generation, QVector<SessionInfo> sessions);
@@ -74,7 +75,6 @@ private:
     void openSessionDir(const QString &path);
     QString selectedSessionPath() const;
     void openSettings();
-    void showShortcuts();
     void openPluginDialog();
     void applyFontSize(int size);
     void adjustFontSize(int delta);
@@ -92,21 +92,17 @@ private:
     QToolButton *m_newBtn = nullptr;
     QToolButton *m_refreshBtn = nullptr;
     QListWidget *m_list = nullptr;
-    QComboBox *m_sortCombo = nullptr;
+    QToolButton *m_sortBtn = nullptr;
+    QMenu *m_sortMenu = nullptr;
+    QAction *m_sortRecentAct = nullptr;
+    QAction *m_sortOpenedAct = nullptr;
+    QAction *m_sortNameAct = nullptr;
     QSplitter *m_splitter = nullptr;
-    QMenu *m_langMenu = nullptr;
-    QMenu *m_viewMenu = nullptr;
-    QMenu *m_settingsMenu = nullptr;
-    QMenu *m_themeMenu = nullptr;
-    QAction *m_langZhAct = nullptr;
-    QAction *m_langEnAct = nullptr;
-    QAction *m_themeSystemAct = nullptr;
-    QAction *m_themeLightAct = nullptr;
-    QAction *m_themeDarkAct = nullptr;
+    QToolButton *m_fontBtn = nullptr;
+    QToolButton *m_settingsBtn = nullptr;
+    QToolButton *m_pluginBtn = nullptr;
+    QMenu *m_fontMenu = nullptr;
     QAction *m_searchAction = nullptr;
-    QAction *m_settingsAct = nullptr;
-    QAction *m_shortcutsAct = nullptr;
-    QAction *m_pluginsAct = nullptr;
     QAction *m_zoomInAct = nullptr;
     QAction *m_zoomOutAct = nullptr;
     QAction *m_zoomResetAct = nullptr;
@@ -120,6 +116,7 @@ private:
     bool m_scanQueued = false;
     QPointer<PluginDialog> m_pluginDialog;
     ClipboardHistory *m_clipHistory = nullptr;
+    ToastCenter *m_toastCenter = nullptr;
 };
 
 } // namespace ada

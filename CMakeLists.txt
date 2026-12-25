@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(paipai-ai-assistant VERSION 2.2.3 LANGUAGES C CXX)
+project(paipai-ai-assistant VERSION 2.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -52,6 +52,7 @@ add_executable(paipai-ai-assistant
     src/ui/plugin_dialog.h src/ui/plugin_dialog.cpp
     src/ui/clipboard_history.h src/ui/clipboard_history.cpp
     src/ui/theme.h src/ui/theme.cpp
+    src/ui/toast.h src/ui/toast.cpp
     src/ui/pi_setup_dialog.h src/ui/pi_setup_dialog.cpp
 )
 target_link_libraries(paipai-ai-assistant PRIVATE ada_core Qt6::Widgets Qt6::Svg)
@@ -74,9 +75,10 @@ add_executable(test_chat tests/test_chat.cpp
     src/ui/plugin_dialog.h src/ui/plugin_dialog.cpp
     src/ui/clipboard_history.h src/ui/clipboard_history.cpp
     src/ui/theme.h src/ui/theme.cpp
+    src/ui/toast.h src/ui/toast.cpp
 )
 target_link_libraries(test_chat PRIVATE ada_core Qt6::Widgets Qt6::Svg)
-target_compile_definitions(test_chat PRIVATE FAKE_PI_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/tests/fake_pi.py")
+target_compile_definitions(test_chat PRIVATE FAKE_PI_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/tests/fake_pi.py" APP_VERSION="${PROJECT_VERSION}")
 add_test(NAME test_chat COMMAND test_chat)
 set_tests_properties(test_chat PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;ADA_LOG_FILE=${CMAKE_CURRENT_BINARY_DIR}/test_app.log")
 
@@ -85,6 +87,7 @@ add_executable(test_ui tests/test_ui.cpp
     src/ui/message_bubble.h src/ui/message_bubble.cpp
     src/ui/virtual_chat_view.h src/ui/virtual_chat_view.cpp
     src/ui/theme.h src/ui/theme.cpp
+    src/ui/toast.h src/ui/toast.cpp
     src/ui/pi_setup_dialog.h src/ui/pi_setup_dialog.cpp)
 target_link_libraries(test_ui PRIVATE ada_core Qt6::Widgets Qt6::Svg)
 add_test(NAME test_ui COMMAND test_ui)

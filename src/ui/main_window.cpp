@@ -11,12 +11,13 @@
 #include "virtual_chat_view.h"
 #include "core/session_store.h"
 #include "theme.h"
+#include "toast.h"
 
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QCloseEvent>
-#include <QComboBox>
+#include <QActionGroup>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QFileDialog>
@@ -29,7 +30,6 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
-#include <QMenuBar>
 #include <QAction>
 #include <QMessageBox>
 #include <QMetaObject>
@@ -40,7 +40,6 @@
 #include <QSaveFile>
 #include <QSignalBlocker>
 #include <QSplitter>
-#include <QStatusBar>
 #include <QTabWidget>
 #include <QTabBar>
 #include <QTimer>
@@ -59,6 +58,7 @@ MainWindow::MainWindow(const AppConfig &config, QWidget *parent)
     setWindowTitle(T("派派AI助手", "Paipai AI Assistant"));
     setWindowIcon(appIcon());
     resize(m_config.windowWidth, m_config.windowHeight);
+    m_toastCenter = new ToastCenter(this, this);
     m_clipHistory = new ClipboardHistory(this);
     m_saveTimer = new QTimer(this);
     m_saveTimer->setSingleShot(true);
@@ -70,8 +70,9 @@ MainWindow::MainWindow(const AppConfig &config, QWidget *parent)
     connect(m_reloadTimer, &QTimer::timeout, this, &MainWindow::reloadSessions);
     m_scanPool.setMaxThreadCount(1);
     buildUi();
-    updateThemeUi();
-    connect(&themeManager(), &ThemeManager::themeChanged, this, [this]() { updateThemeUi(); });
+    updateIcons();
+    updateSortUi();
+    connect(&themeManager(), &ThemeManager::themeChanged, this, [this]() { updateIcons(); });
     reloadSessions();
 }
 
@@ -108,24 +109,86 @@ void MainWindow::buildUi()
                                      T("新建会话", "New session"));
     m_refreshBtn = makeSidebarToolButton(QStringLiteral("refreshSessionsButton"),
                                          T("刷新会话列表", "Refresh session list"));
+    m_fontBtn = makeSidebarToolButton(QStringLiteral("fontButton"),
+                                      T("字体大小", "Font size"));
+    m_fontBtn->setPopupMode(QToolButton::InstantPopup);
+    m_settingsBtn = makeSidebarToolButton(QStringLiteral("settingsButton"),
+                                          T("设置", "Settings"));
+    m_pluginBtn = makeSidebarToolButton(QStringLiteral("pluginButton"),
+                                        T("插件 / 扩展", "Plugins / Extensions"));
     sidebarRow->addWidget(m_newBtn);
     sidebarRow->addWidget(m_refreshBtn);
-
-    m_sortCombo = new QComboBox(sidebar);
-    m_sortCombo->setObjectName(QStringLiteral("sessionSortCombo"));
-    m_sortCombo->addItem(T("最近活动", "Recent activity"), QStringLiteral("recent"));
-    m_sortCombo->addItem(T("最近打开", "Recently opened"), QStringLiteral("opened"));
-    m_sortCombo->addItem(T("按名称", "Name"), QStringLiteral("name"));
-    m_sortCombo->setCurrentIndex(qMax(0, m_sortCombo->findData(m_config.sessionSort)));
-    sidebarRow->addWidget(m_sortCombo, 1);
+    sidebarRow->addSpacing(6);
+    sidebarRow->addWidget(m_fontBtn);
+    sidebarRow->addWidget(m_settingsBtn);
+    sidebarRow->addWidget(m_pluginBtn);
+    sidebarRow->addStretch(1);
     sideLayout->addLayout(sidebarRow);
 
+    m_fontMenu = new QMenu(this);
+    m_fontMenu->setObjectName(QStringLiteral("fontMenu"));
+    m_zoomInAct = new QAction(T("增大字体", "Increase font size"), this);
+    m_zoomOutAct = new QAction(T("减小字体", "Decrease font size"), this);
+    m_zoomResetAct = new QAction(T("重置字体大小", "Reset font size"), this);
+    m_zoomInAct->setObjectName(QStringLiteral("zoomInAction"));
+    m_zoomOutAct->setObjectName(QStringLiteral("zoomOutAction"));
+    m_zoomResetAct->setObjectName(QStringLiteral("zoomResetAction"));
+    m_zoomInAct->setShortcuts({QKeySequence::ZoomIn, QKeySequence(QStringLiteral("Ctrl+="))});
+    m_zoomOutAct->setShortcuts({QKeySequence::ZoomOut, QKeySequence(QStringLiteral("Ctrl+-"))});
+    m_zoomResetAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+0")));
+    m_fontMenu->addAction(m_zoomInAct);
+    m_fontMenu->addAction(m_zoomOutAct);
+    m_fontMenu->addAction(m_zoomResetAct);
+    addAction(m_zoomInAct);
+    addAction(m_zoomOutAct);
+    addAction(m_zoomResetAct);
+    connect(m_zoomInAct, &QAction::triggered, this, [this]() { adjustFontSize(1); });
+    connect(m_zoomOutAct, &QAction::triggered, this, [this]() { adjustFontSize(-1); });
+    connect(m_zoomResetAct, &QAction::triggered, this, [this]() { applyFontSize(12); saveConfig(); });
+    m_fontBtn->setMenu(m_fontMenu);
+    connect(m_settingsBtn, &QToolButton::clicked, this, &MainWindow::openSettings);
+    connect(m_pluginBtn, &QToolButton::clicked, this, &MainWindow::openPluginDialog);
+
+    auto *searchRow = new QHBoxLayout();
+    searchRow->setContentsMargins(0, 0, 0, 0);
+    searchRow->setSpacing(4);
     m_search = new QLineEdit(sidebar);
     m_search->setObjectName(QStringLiteral("sessionSearchEdit"));
     m_search->setPlaceholderText(T("搜索会话…", "Search sessions…"));
     m_search->setClearButtonEnabled(true);
     m_searchAction = m_search->addAction(themeIcon(QStringLiteral("search")), QLineEdit::LeadingPosition);
-    sideLayout->addWidget(m_search);
+    searchRow->addWidget(m_search, 1);
+
+    m_sortBtn = makeSidebarToolButton(QStringLiteral("sessionSortButton"),
+                                      T("排序方式", "Sort order"));
+    m_sortBtn->setPopupMode(QToolButton::InstantPopup);
+    m_sortMenu = new QMenu(this);
+    m_sortMenu->setObjectName(QStringLiteral("sessionSortMenu"));
+    auto *sortGroup = new QActionGroup(this);
+    sortGroup->setExclusive(true);
+    auto makeSortAction = [this, sortGroup](const QString &objectName,
+                                            const QString &mode,
+                                            const QString &text) {
+        auto *act = m_sortMenu->addAction(text);
+        act->setObjectName(objectName);
+        act->setCheckable(true);
+        act->setData(mode);
+        sortGroup->addAction(act);
+        connect(act, &QAction::triggered, this, [this, mode]() { setSessionSort(mode); });
+        return act;
+    };
+    m_sortRecentAct = makeSortAction(QStringLiteral("sortRecentAction"),
+                                     QStringLiteral("recent"),
+                                     T("最近活动", "Recent activity"));
+    m_sortOpenedAct = makeSortAction(QStringLiteral("sortOpenedAction"),
+                                     QStringLiteral("opened"),
+                                     T("最近打开", "Recently opened"));
+    m_sortNameAct = makeSortAction(QStringLiteral("sortNameAction"),
+                                   QStringLiteral("name"),
+                                   T("按名称", "Name"));
+    m_sortBtn->setMenu(m_sortMenu);
+    searchRow->addWidget(m_sortBtn);
+    sideLayout->addLayout(searchRow);
 
     m_list = new QListWidget(sidebar);
     m_list->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -160,57 +223,7 @@ void MainWindow::buildUi()
             m_splitter->setSizes({240, 900});
     }
     setCentralWidget(m_splitter);
-    statusBar()->showMessage(T("就绪", "Ready"), 2000);
-
-    // Session actions live in the sidebar context menu; keep current-tab export/copy
-    // actions under View instead of a separate top-level Session menu.
-    m_viewMenu = menuBar()->addMenu(T("视图", "View"));
-    m_zoomInAct = m_viewMenu->addAction(T("增大字体", "Increase font size"));
-    m_zoomOutAct = m_viewMenu->addAction(T("减小字体", "Decrease font size"));
-    m_zoomResetAct = m_viewMenu->addAction(T("重置字体大小", "Reset font size"));
-    m_zoomInAct->setShortcuts({QKeySequence::ZoomIn, QKeySequence(QStringLiteral("Ctrl+="))});
-    m_zoomOutAct->setShortcuts({QKeySequence::ZoomOut, QKeySequence(QStringLiteral("Ctrl+-"))});
-    m_zoomResetAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+0")));
-    m_viewMenu->addSeparator();
-    m_langMenu = m_viewMenu->addMenu(T("语言", "Language"));
-    m_langZhAct = m_langMenu->addAction(QStringLiteral("中文"));
-    m_langZhAct->setCheckable(true);
-    m_langEnAct = m_langMenu->addAction(QStringLiteral("English"));
-    m_langEnAct->setCheckable(true);
-    connect(m_langZhAct, &QAction::triggered, this, [this]() { setLanguage(QStringLiteral("zh")); });
-    connect(m_langEnAct, &QAction::triggered, this, [this]() { setLanguage(QStringLiteral("en")); });
-    m_viewMenu->addSeparator();
-    m_themeMenu = m_viewMenu->addMenu(T("主题", "Theme"));
-    m_themeSystemAct = m_themeMenu->addAction(T("跟随系统", "Follow system"));
-    m_themeSystemAct->setCheckable(true);
-    m_themeLightAct = m_themeMenu->addAction(T("明亮", "Light"));
-    m_themeLightAct->setCheckable(true);
-    m_themeDarkAct = m_themeMenu->addAction(T("暗黑", "Dark"));
-    m_themeDarkAct->setCheckable(true);
-    connect(m_themeSystemAct, &QAction::triggered, this, [this]() { setTheme(QStringLiteral("system")); });
-    connect(m_themeLightAct, &QAction::triggered, this, [this]() { setTheme(QStringLiteral("light")); });
-    connect(m_themeDarkAct, &QAction::triggered, this, [this]() { setTheme(QStringLiteral("dark")); });
-    if (ada::i18nLanguage() == ada::UiLanguage::Zh)
-        m_langZhAct->setChecked(true);
-    else
-        m_langEnAct->setChecked(true);
-    connect(m_zoomInAct, &QAction::triggered, this, [this]() { adjustFontSize(1); });
-    connect(m_zoomOutAct, &QAction::triggered, this, [this]() { adjustFontSize(-1); });
-    connect(m_zoomResetAct, &QAction::triggered, this, [this]() { applyFontSize(12); saveConfig(); });
-    m_settingsMenu = menuBar()->addMenu(T("设置", "Settings"));
-    m_settingsAct = m_settingsMenu->addAction(T("设置…", "Settings…"));
-    m_shortcutsAct = m_settingsMenu->addAction(T("快捷键说明", "Keyboard shortcuts"));
-    m_pluginsAct = m_settingsMenu->addAction(T("插件 / 扩展…", "Plugins / Extensions…"));
-    connect(m_settingsAct, &QAction::triggered, this, &MainWindow::openSettings);
-    connect(m_shortcutsAct, &QAction::triggered, this, &MainWindow::showShortcuts);
-    connect(m_pluginsAct, &QAction::triggered, this, &MainWindow::openPluginDialog);
-
-    connect(m_sortCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
-        const QString mode = m_sortCombo->itemData(index).toString();
-        m_config.sessionSort = mode.isEmpty() ? QStringLiteral("recent") : mode;
-        saveConfig();
-        reloadSessions();
-    });
+    m_toastCenter->post(ToastLevel::Info, T("就绪", "Ready"), 2000);
 
     connect(m_search, &QLineEdit::textChanged, this, &MainWindow::onSearchChanged);
     connect(m_newBtn, &QToolButton::clicked, this, &MainWindow::onNewSession);
@@ -237,33 +250,50 @@ void MainWindow::setTheme(const QString &code)
     m_config.theme = mode;
     applyTheme(mode);
     saveConfig();
-    updateThemeUi();
+    updateIcons();
 }
 
-void MainWindow::updateThemeUi()
+void MainWindow::setSessionSort(const QString &mode)
 {
-    if (m_themeMenu)
-        m_themeMenu->setTitle(T("主题", "Theme"));
-    if (m_themeSystemAct)
-        m_themeSystemAct->setText(T("跟随系统", "Follow system"));
-    if (m_themeLightAct)
-        m_themeLightAct->setText(T("明亮", "Light"));
-    if (m_themeDarkAct)
-        m_themeDarkAct->setText(T("暗黑", "Dark"));
-    const ThemeMode mode = parseThemeMode(m_config.theme);
-    if (m_themeSystemAct)
-        m_themeSystemAct->setChecked(mode == ThemeMode::System);
-    if (m_themeLightAct)
-        m_themeLightAct->setChecked(mode == ThemeMode::Light);
-    if (m_themeDarkAct)
-        m_themeDarkAct->setChecked(mode == ThemeMode::Dark);
-    updateIcons();
+    if (mode.isEmpty() || m_config.sessionSort == mode)
+        return;
+    m_config.sessionSort = mode;
+    saveConfig();
+    reloadSessions();
+}
+
+void MainWindow::updateSortUi()
+{
+    if (!m_sortBtn || !m_sortRecentAct || !m_sortOpenedAct || !m_sortNameAct)
+        return;
+    const QString mode = m_config.sessionSort == QLatin1String("name")
+                             ? QStringLiteral("name")
+                             : (m_config.sessionSort == QLatin1String("opened")
+                                    ? QStringLiteral("opened")
+                                    : QStringLiteral("recent"));
+    m_sortRecentAct->setText(T("最近活动", "Recent activity"));
+    m_sortOpenedAct->setText(T("最近打开", "Recently opened"));
+    m_sortNameAct->setText(T("按名称", "Name"));
+    m_sortRecentAct->setChecked(mode == QLatin1String("recent"));
+    m_sortOpenedAct->setChecked(mode == QLatin1String("opened"));
+    m_sortNameAct->setChecked(mode == QLatin1String("name"));
+    const QString label = mode == QLatin1String("name")
+                              ? T("按名称", "Name")
+                              : (mode == QLatin1String("opened")
+                                     ? T("最近打开", "Recently opened")
+                                     : T("最近活动", "Recent activity"));
+    const QString tip = T("排序：%1", "Sort: %1").arg(label);
+    m_sortBtn->setToolTip(tip);
+    m_sortBtn->setAccessibleName(T("排序会话", "Sort sessions"));
+    m_sortBtn->setAccessibleDescription(tip);
 }
 
 void MainWindow::updateIcons()
 {
     if (m_searchAction)
         m_searchAction->setIcon(themeIcon(QStringLiteral("search")));
+    if (m_sortBtn)
+        m_sortBtn->setIcon(themeIcon(QStringLiteral("sort")));
     if (m_newBtn) {
         m_newBtn->setIcon(themeIcon(QStringLiteral("new-session")));
         m_newBtn->setIconSize(QSize(18, 18));
@@ -272,12 +302,18 @@ void MainWindow::updateIcons()
         m_refreshBtn->setIcon(themeIcon(QStringLiteral("refresh")));
         m_refreshBtn->setIconSize(QSize(18, 18));
     }
-    if (m_settingsAct)
-        m_settingsAct->setIcon(themeIcon(QStringLiteral("settings")));
-    if (m_shortcutsAct)
-        m_shortcutsAct->setIcon(themeIcon(QStringLiteral("info")));
-    if (m_pluginsAct)
-        m_pluginsAct->setIcon(themeIcon(QStringLiteral("plugin")));
+    if (m_fontBtn) {
+        m_fontBtn->setIcon(themeIcon(QStringLiteral("font")));
+        m_fontBtn->setIconSize(QSize(18, 18));
+    }
+    if (m_settingsBtn) {
+        m_settingsBtn->setIcon(themeIcon(QStringLiteral("settings")));
+        m_settingsBtn->setIconSize(QSize(18, 18));
+    }
+    if (m_pluginBtn) {
+        m_pluginBtn->setIcon(themeIcon(QStringLiteral("plugin")));
+        m_pluginBtn->setIconSize(QSize(18, 18));
+    }
     if (m_tabs) {
         for (int i = 0; i < m_tabs->count(); ++i) {
             if (ChatTab *tab = qobject_cast<ChatTab *>(m_tabs->widget(i)))
@@ -303,55 +339,40 @@ void MainWindow::retranslateUi()
         m_refreshBtn->setAccessibleName(tip);
         m_refreshBtn->setAccessibleDescription(tip);
     }
+    if (m_fontBtn) {
+        const QString tip = T("字体大小", "Font size");
+        m_fontBtn->setToolTip(tip);
+        m_fontBtn->setAccessibleName(tip);
+        m_fontBtn->setAccessibleDescription(tip);
+    }
+    if (m_settingsBtn) {
+        const QString tip = T("设置", "Settings");
+        m_settingsBtn->setToolTip(tip);
+        m_settingsBtn->setAccessibleName(tip);
+        m_settingsBtn->setAccessibleDescription(tip);
+    }
+    if (m_pluginBtn) {
+        const QString tip = T("插件 / 扩展", "Plugins / Extensions");
+        m_pluginBtn->setToolTip(tip);
+        m_pluginBtn->setAccessibleName(tip);
+        m_pluginBtn->setAccessibleDescription(tip);
+    }
+    if (m_zoomInAct)
+        m_zoomInAct->setText(T("增大字体", "Increase font size"));
+    if (m_zoomOutAct)
+        m_zoomOutAct->setText(T("减小字体", "Decrease font size"));
+    if (m_zoomResetAct)
+        m_zoomResetAct->setText(T("重置字体大小", "Reset font size"));
     if (m_placeholder)
         m_placeholder->setText(T("选择或新建一个会话", "Select or create a session"));
-    if (m_sortCombo) {
-        const int idx = m_sortCombo->currentIndex();
-        QSignalBlocker blocker(m_sortCombo);
-        m_sortCombo->setItemText(0, T("最近活动", "Recent activity"));
-        m_sortCombo->setItemText(1, T("最近打开", "Recently opened"));
-        m_sortCombo->setItemText(2, T("按名称", "Name"));
-        m_sortCombo->setCurrentIndex(idx);
-    }
-    if (m_langMenu)
-        m_langMenu->setTitle(T("语言", "Language"));
-    if (m_viewMenu) {
-        m_viewMenu->setTitle(T("视图", "View"));
-        if (m_zoomInAct)
-            m_zoomInAct->setText(T("增大字体", "Increase font size"));
-        if (m_zoomOutAct)
-            m_zoomOutAct->setText(T("减小字体", "Decrease font size"));
-        if (m_zoomResetAct)
-            m_zoomResetAct->setText(T("重置字体大小", "Reset font size"));
-    }
-    if (m_themeMenu)
-        m_themeMenu->setTitle(T("主题", "Theme"));
-    if (m_themeSystemAct)
-        m_themeSystemAct->setText(T("跟随系统", "Follow system"));
-    if (m_themeLightAct)
-        m_themeLightAct->setText(T("明亮", "Light"));
-    if (m_themeDarkAct)
-        m_themeDarkAct->setText(T("暗黑", "Dark"));
-    if (m_settingsMenu) {
-        m_settingsMenu->setTitle(T("设置", "Settings"));
-        if (m_settingsAct)
-            m_settingsAct->setText(T("设置…", "Settings…"));
-        if (m_shortcutsAct)
-            m_shortcutsAct->setText(T("快捷键说明", "Keyboard shortcuts"));
-        if (m_pluginsAct)
-            m_pluginsAct->setText(T("插件 / 扩展…", "Plugins / Extensions…"));
-    }
     if (m_tabs) {
         for (int i = 0; i < m_tabs->count(); ++i) {
             if (m_tabs->widget(i) == m_placeholder)
                 m_tabs->setTabText(i, T("会话", "Session"));
         }
     }
-    if (m_langZhAct)
-        m_langZhAct->setChecked(ada::i18nLanguage() == ada::UiLanguage::Zh);
-    if (m_langEnAct)
-        m_langEnAct->setChecked(ada::i18nLanguage() == ada::UiLanguage::En);
-    updateThemeUi();
+    updateSortUi();
+    updateIcons();
     if (m_pluginDialog)
         m_pluginDialog->retranslateUi();
     if (m_tabs) {
@@ -566,7 +587,7 @@ ChatTab *MainWindow::openForkSession(const QString &sourcePath, const QString &t
     auto *tab = new ChatTab(cfg, sourcePath, m_tabs, true);
     tab->setForkSource(sourcePath, deleteOld);
     addTab(tab);
-    statusBar()->showMessage(T("正在目标目录创建派生会话…", "Creating derived session in target directory…"), 4000);
+    m_toastCenter->post(ToastLevel::Info, T("正在目标目录创建派生会话…", "Creating derived session in target directory…"), 4000);
     return tab;
 }
 
@@ -697,7 +718,7 @@ void MainWindow::addTab(ChatTab *tab)
             if (m_config.lastSessionFile == oldPath)
                 m_config.lastSessionFile.clear();
             saveConfig();
-            statusBar()->showMessage(T("派生会话已创建，原会话已删除", "Derived session created; original session deleted"), 4000);
+            m_toastCenter->post(ToastLevel::Info, T("派生会话已创建，原会话已删除", "Derived session created; original session deleted"), 4000);
         }
         scheduleReloadSessions();
     });
@@ -715,16 +736,23 @@ void MainWindow::addTab(ChatTab *tab)
     connect(tab, &ChatTab::extensionInteractionChanged, this, [this, tab](bool waiting) {
         updateTabStatus(tab);
         if (waiting && tab != currentTab()) {
-            statusBar()->showMessage(T("后台会话等待交互：", "Background session waiting for input: ")
-                                         + tab->title(), 5000);
+            m_toastCenter->post(ToastLevel::Warning,
+                                T("后台会话等待交互：", "Background session waiting for input: ")
+                                    + tab->title(), 5000);
         }
     });
     connect(tab, &ChatTab::sessionPathChanged, this, [this](const QString &) {
         scheduleReloadSessions();
         saveConfig();
     });
-    connect(tab, &ChatTab::notifyMessage, this, [this](const QString &msg, const QString &) {
-        statusBar()->showMessage(msg, 5000);
+    connect(tab, &ChatTab::notifyMessage, this, [this](const QString &msg, const QString &type) {
+        ToastLevel level = ToastLevel::Info;
+        if (type.contains(QStringLiteral("warn"), Qt::CaseInsensitive))
+            level = ToastLevel::Warning;
+        else if (type.contains(QStringLiteral("error"), Qt::CaseInsensitive))
+            level = ToastLevel::Error;
+        if (m_toastCenter)
+            m_toastCenter->post(level, msg, 5000);
     });
     connect(tab, &ChatTab::continueInDirectoryRequested, this, [this, tab](const QString &dir) {
         if (!tab)
@@ -941,9 +969,11 @@ void MainWindow::openPluginDialog()
                     restarted = true;
                 }
             }
-            statusBar()->showMessage(restarted
-                ? T("插件配置已更新，已重启空闲会话以加载扩展", "Plugin configuration updated; restarted idle sessions to load extensions")
-                : T("插件配置已更新，请在空闲时重启会话以加载扩展", "Plugin configuration updated; restart idle sessions to load extensions"), 5000);
+            m_toastCenter->post(ToastLevel::Info,
+                restarted
+                    ? T("插件配置已更新，已重启空闲会话以加载扩展", "Plugin configuration updated; restarted idle sessions to load extensions")
+                    : T("插件配置已更新，请在空闲时重启会话以加载扩展", "Plugin configuration updated; restart idle sessions to load extensions"),
+                5000);
         });
     }
     m_pluginDialog->show();
@@ -953,15 +983,17 @@ void MainWindow::openPluginDialog()
 
 void MainWindow::openSettings()
 {
-    SettingsDialog dlg(m_config, this);
+    SettingsDialog dlg(m_config, SettingsDialog::Page::General, this);
     if (dlg.exec() != QDialog::Accepted)
         return;
     const AppConfig updated = dlg.config();
     const QString newLanguage = updated.language;
     const QString oldTheme = m_config.theme;
     m_config = updated;
-    if (m_config.theme != oldTheme)
+    if (m_config.theme != oldTheme) {
         applyTheme(m_config.theme);
+        updateIcons();
+    }
     applyFontSize(m_config.fontSize);
     saveConfig();
     if (!newLanguage.isEmpty() && newLanguage != ada::i18nLanguageCode()) {
@@ -972,32 +1004,9 @@ void MainWindow::openSettings()
     } else {
         reloadSessions();
     }
-    statusBar()->showMessage(T("设置已保存", "Settings saved"), 3000);
+    m_toastCenter->post(ToastLevel::Info, T("设置已保存", "Settings saved"), 3000);
 }
 
-void MainWindow::showShortcuts()
-{
-    QMessageBox::information(
-        this, T("快捷键说明", "Keyboard shortcuts"),
-        T("Enter：发送消息（运行中为引导）\n"
-          "Shift+Enter：换行\n"
-          "Ctrl+Enter：排队后续消息（运行中）\n"
-          "Ctrl+Up / Ctrl+Down：输入历史\n"
-          "Tab：补全 / 命令\n"
-          "Esc：中止当前任务并恢复排队消息\n"
-          "Ctrl+L：聚焦输入框\n"
-          "Ctrl+F：会话内查找\n"
-          "Ctrl+= / Ctrl+- / Ctrl+0：字体缩放",
-          "Enter: send message (steer while running)\n"
-          "Shift+Enter: newline\n"
-          "Ctrl+Enter: queue follow-up message (while running)\n"
-          "Ctrl+Up / Ctrl+Down: input history\n"
-          "Tab: complete / commands\n"
-          "Esc: abort current run and restore queued messages\n"
-          "Ctrl+L: focus composer\n"
-          "Ctrl+F: find in session\n"
-          "Ctrl+= / Ctrl+- / Ctrl+0: font zoom"));
-}
 
 void MainWindow::applyFontSize(int size)
 {
@@ -1024,7 +1033,7 @@ void MainWindow::exportCurrentMarkdown()
 {
     ChatTab *tab = currentTab();
     if (!tab) {
-        statusBar()->showMessage(T("没有打开的会话", "No open session"), 3000);
+        m_toastCenter->post(ToastLevel::Warning, T("没有打开的会话", "No open session"), 3000);
         return;
     }
     QString suggested = tab->title().simplified();
@@ -1056,7 +1065,7 @@ void MainWindow::exportCurrentMarkdown()
                              T("无法写入文件: ", "Cannot write file: ") + path + QStringLiteral("\n") + f.errorString());
         return;
     }
-    statusBar()->showMessage(T("已导出会话到 ", "Session exported to ") + path, 4000);
+    m_toastCenter->post(ToastLevel::Info, T("已导出会话到 ", "Session exported to ") + path, 4000);
 }
 
 void MainWindow::copyCurrentMarkdown()
@@ -1065,7 +1074,7 @@ void MainWindow::copyCurrentMarkdown()
     if (!tab)
         return;
     QApplication::clipboard()->setText(tab->conversationMarkdown());
-    statusBar()->showMessage(T("已复制会话 Markdown", "Session Markdown copied"), 3000);
+    m_toastCenter->post(ToastLevel::Info, T("已复制会话 Markdown", "Session Markdown copied"), 3000);
 }
 
 void MainWindow::showBranchesForPath(const QString &path)

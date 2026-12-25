@@ -4,8 +4,12 @@
 #include "ui/virtual_chat_view.h"
 #include "ui/theme.h"
 #include "ui/pi_setup_dialog.h"
+#include "ui/toast.h"
 
 #include <QApplication>
+#include <QCoreApplication>
+#include <QEnterEvent>
+#include <QEventLoop>
 #include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QMenu>
@@ -49,10 +53,12 @@ int main(int argc, char **argv)
             QStringLiteral("chevrons-up"), QStringLiteral("close"), QStringLiteral("compact"),
             QStringLiteral("copy"), QStringLiteral("delete"), QStringLiteral("edit"),
             QStringLiteral("error"), QStringLiteral("file"), QStringLiteral("folder"),
-            QStringLiteral("image"), QStringLiteral("info"), QStringLiteral("new-session"),
+            QStringLiteral("font"), QStringLiteral("image"), QStringLiteral("info"),
+            QStringLiteral("new-session"),
             QStringLiteral("paste"), QStringLiteral("plugin"), QStringLiteral("refresh"),
             QStringLiteral("restart"), QStringLiteral("search"), QStringLiteral("send"),
-            QStringLiteral("settings"), QStringLiteral("statistics"), QStringLiteral("stop"),
+            QStringLiteral("settings"), QStringLiteral("sort"), QStringLiteral("statistics"),
+            QStringLiteral("stop"),
             QStringLiteral("terminal"), QStringLiteral("thinking"), QStringLiteral("tool"),
             QStringLiteral("warning")};
         for (const QString &name : iconNames)
@@ -87,6 +93,79 @@ int main(int argc, char **argv)
         CHECK(QApplication::font().families() == familiesBefore);
         CHECK(QApplication::font().pointSize() == 18);
         QApplication::setFont(originalFont);
+    }
+
+    // Toast notifications: top-right stack, timeout, hover pause/resume,
+    // close button, queue limit, and narrow-window clamping.
+    {
+        QWidget host;
+        host.resize(800, 600);
+        host.show();
+        pump(30);
+        ada::ToastCenter center(&host);
+        center.setMaxVisible(3);
+        center.post(ada::ToastLevel::Info, QStringLiteral("first"), 5000);
+        center.post(ada::ToastLevel::Warning, QStringLiteral("second"), 5000);
+        CHECK(center.toasts().size() == 2);
+        const QList<ada::ToastWidget *> list = center.toasts();
+        const QRect firstRect(list[0]->mapTo(&host, QPoint(0, 0)), list[0]->size());
+        const QRect secondRect(list[1]->mapTo(&host, QPoint(0, 0)), list[1]->size());
+        CHECK(secondRect.top() == 16);
+        CHECK(secondRect.right() <= host.width() - 16);
+        CHECK(firstRect.top() >= secondRect.bottom() + 8);
+        CHECK(firstRect.right() == secondRect.right());
+        CHECK(list[0]->property("toastLevel").toString() == QStringLiteral("info"));
+        CHECK(list[1]->property("toastLevel").toString() == QStringLiteral("warning"));
+
+        QToolButton *closeBtn = list[0]->findChild<QToolButton *>(QStringLiteral("toastCloseButton"));
+        CHECK(closeBtn != nullptr);
+        closeBtn->click();
+        pump(30);
+        CHECK(center.toasts().size() == 1);
+
+        center.post(ada::ToastLevel::Error, QStringLiteral("expires"), 80);
+        pump(220);
+        CHECK(center.toasts().size() == 1);
+
+        center.post(ada::ToastLevel::Info, QStringLiteral("hover"), 120);
+        pump(10);
+        CHECK(center.toasts().size() == 2);
+        ada::ToastWidget *hoverToast = center.toasts().last();
+        CHECK(hoverToast != nullptr);
+        {
+            const QPointF pos(5, 5);
+            QEnterEvent enter(pos, pos, pos);
+            QCoreApplication::sendEvent(hoverToast, &enter);
+        }
+        pump(250);
+        CHECK(center.toasts().contains(hoverToast));
+        {
+            QEvent leave(QEvent::Leave);
+            QCoreApplication::sendEvent(hoverToast, &leave);
+        }
+        pump(250);
+        CHECK(!center.toasts().contains(hoverToast));
+
+        center.post(ada::ToastLevel::Info, QStringLiteral("a"), 5000);
+        center.post(ada::ToastLevel::Info, QStringLiteral("b"), 5000);
+        center.post(ada::ToastLevel::Info, QStringLiteral("c"), 5000);
+        center.post(ada::ToastLevel::Info, QStringLiteral("d"), 5000);
+        pump(20);
+        CHECK(center.toasts().size() == 3);
+
+        host.resize(300, 600);
+        pump(30);
+        for (ada::ToastWidget *toast : center.toasts()) {
+            const QRect r(toast->mapTo(&host, QPoint(0, 0)), toast->size());
+            CHECK(r.left() >= 16);
+            CHECK(r.right() <= host.width() - 16);
+        }
+
+        CHECK(ada::applyTheme(QStringLiteral("dark")));
+        pump(20);
+        for (ada::ToastWidget *toast : center.toasts())
+            CHECK(toast->property("toastLevel").toString().size() > 0);
+        CHECK(!ada::applyTheme(QStringLiteral("light")));
     }
 
     // Pi setup dialog: candidates become an exclusive radio group, and an

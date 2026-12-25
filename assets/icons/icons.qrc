@@ -14,6 +14,7 @@
         <file>light/error.svg</file>
         <file>light/file.svg</file>
         <file>light/folder.svg</file>
+        <file>light/font.svg</file>
         <file>light/image.svg</file>
         <file>light/info.svg</file>
         <file>light/new-session.svg</file>
@@ -24,6 +25,7 @@
         <file>light/search.svg</file>
         <file>light/send.svg</file>
         <file>light/settings.svg</file>
+        <file>light/sort.svg</file>
         <file>light/statistics.svg</file>
         <file>light/stop.svg</file>
         <file>light/terminal.light.svg</file>
@@ -44,6 +46,7 @@
         <file>dark/error.svg</file>
         <file>dark/file.svg</file>
         <file>dark/folder.svg</file>
+        <file>dark/font.svg</file>
         <file>dark/image.svg</file>
         <file>dark/info.svg</file>
         <file>dark/new-session.svg</file>
@@ -54,6 +57,7 @@
         <file>dark/search.svg</file>
         <file>dark/send.svg</file>
         <file>dark/settings.svg</file>
+        <file>dark/sort.svg</file>
         <file>dark/statistics.svg</file>
         <file>dark/stop.svg</file>
         <file>dark/terminal.dark.svg</file>

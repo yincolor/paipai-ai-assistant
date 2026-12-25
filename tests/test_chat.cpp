@@ -7,6 +7,7 @@
 #include "ui/message_bubble.h"
 #include "ui/settings_dialog.h"
 #include "ui/theme.h"
+#include "ui/toast.h"
 #include "ui/virtual_chat_view.h"
 #include "core/config.h"
 #include "core/i18n.h"
@@ -27,8 +28,10 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QSplitter>
+#include <QStatusBar>
 #include <QMouseEvent>
 #include <QTabWidget>
+#include <QTableWidget>
 #include <QElapsedTimer>
 #include <QScrollBar>
 #include <QThread>
@@ -536,6 +539,46 @@ int main(int argc, char **argv)
     // Settings dialog fields and branch dialog listing.
     {
         ada::SettingsDialog dlg(cfg);
+        QTabWidget *tabs = dlg.findChild<QTabWidget *>(QStringLiteral("settingsTabs"));
+        CHECK(tabs != nullptr);
+        CHECK(tabs->count() == 5);
+        CHECK(tabs->tabText(0) == QStringLiteral("常规"));
+        CHECK(tabs->tabText(1) == QStringLiteral("会话"));
+        CHECK(tabs->tabText(2) == QStringLiteral("Pi"));
+        CHECK(tabs->tabText(3) == QStringLiteral("快捷键"));
+        CHECK(tabs->tabText(4) == QStringLiteral("关于"));
+        QTableWidget *shortcuts = dlg.findChild<QTableWidget *>(QStringLiteral("shortcutsTable"));
+        CHECK(shortcuts != nullptr);
+        CHECK(shortcuts->rowCount() == 9);
+        CHECK(shortcuts->columnCount() == 2);
+        CHECK(shortcuts->item(0, 0) && shortcuts->item(0, 0)->text() == QStringLiteral("Enter"));
+        CHECK(shortcuts->item(0, 1) && !shortcuts->item(0, 1)->text().isEmpty());
+        QLabel *aboutTitle = dlg.findChild<QLabel *>(QStringLiteral("aboutTitle"));
+        CHECK(aboutTitle && aboutTitle->text() == QStringLiteral("派派AI助手"));
+        QLabel *aboutVersion = dlg.findChild<QLabel *>(QStringLiteral("aboutVersion"));
+        CHECK(aboutVersion && aboutVersion->text().contains(QStringLiteral("版本")));
+        QLabel *aboutDescription = dlg.findChild<QLabel *>(QStringLiteral("aboutDescription"));
+        CHECK(aboutDescription && !aboutDescription->text().isEmpty());
+        QLabel *aboutLink = dlg.findChild<QLabel *>(QStringLiteral("aboutGithubLink"));
+        CHECK(aboutLink && aboutLink->text().contains(
+                              QStringLiteral("https://github.com/yincolor/paipai-ai-assistant")));
+        CHECK(aboutLink->openExternalLinks());
+        ada::i18nSetLanguage(QStringLiteral("en"));
+        {
+            ada::SettingsDialog enDlg(cfg);
+            QTabWidget *enTabs = enDlg.findChild<QTabWidget *>(QStringLiteral("settingsTabs"));
+            CHECK(enTabs != nullptr);
+            CHECK(enTabs->tabText(0) == QStringLiteral("General"));
+            CHECK(enTabs->tabText(1) == QStringLiteral("Sessions"));
+            CHECK(enTabs->tabText(2) == QStringLiteral("Pi"));
+            CHECK(enTabs->tabText(3) == QStringLiteral("Shortcuts"));
+            CHECK(enTabs->tabText(4) == QStringLiteral("About"));
+            QLabel *enTitle = enDlg.findChild<QLabel *>(QStringLiteral("aboutTitle"));
+            CHECK(enTitle && enTitle->text() == QStringLiteral("Paipai AI Assistant"));
+            QLabel *enDesc = enDlg.findChild<QLabel *>(QStringLiteral("aboutDescription"));
+            CHECK(enDesc && enDesc->text().contains(QStringLiteral("desktop client")));
+        }
+        ada::i18nSetLanguage(QStringLiteral("zh"));
         QLineEdit *piEdit = dlg.findChild<QLineEdit *>(QStringLiteral("piCommand"));
         CHECK(piEdit != nullptr);
         CHECK(piEdit->text() == cfg.piCommand);
@@ -825,98 +868,93 @@ int main(int argc, char **argv)
         mw.setLanguage(QStringLiteral("zh"));
         CHECK(search->placeholderText() == QStringLiteral("搜索会话…"));
         CHECK(mw.windowTitle().contains(QStringLiteral("派派AI助手")));
-        // Sidebar: New/Refresh are icon-only buttons sharing a row with the sort combo;
-        // the search field sits below that row and above the session list.
+        // Sidebar: New/Refresh share a row; search and the sort menu button share
+        // the next row, above the session list.
         {
             QToolButton *newBtn = mw.findChild<QToolButton *>(QStringLiteral("newSessionButton"));
             QToolButton *refreshBtn = mw.findChild<QToolButton *>(QStringLiteral("refreshSessionsButton"));
-            QComboBox *sortCombo = mw.findChild<QComboBox *>(QStringLiteral("sessionSortCombo"));
+            QToolButton *fontBtn = mw.findChild<QToolButton *>(QStringLiteral("fontButton"));
+            QToolButton *settingsBtn = mw.findChild<QToolButton *>(QStringLiteral("settingsButton"));
+            QToolButton *pluginBtn = mw.findChild<QToolButton *>(QStringLiteral("pluginButton"));
+            QToolButton *sortBtn = mw.findChild<QToolButton *>(QStringLiteral("sessionSortButton"));
             QLineEdit *searchEdit = mw.findChild<QLineEdit *>(QStringLiteral("sessionSearchEdit"));
             QListWidget *sessionList = mw.findChild<QListWidget *>();
             CHECK(newBtn != nullptr);
             CHECK(refreshBtn != nullptr);
-            CHECK(sortCombo != nullptr);
+            CHECK(fontBtn != nullptr);
+            CHECK(settingsBtn != nullptr);
+            CHECK(pluginBtn != nullptr);
+            CHECK(sortBtn != nullptr);
             CHECK(searchEdit != nullptr);
             CHECK(sessionList != nullptr);
             CHECK(!newBtn->icon().isNull());
             CHECK(!refreshBtn->icon().isNull());
+            CHECK(!fontBtn->icon().isNull());
+            CHECK(!settingsBtn->icon().isNull());
+            CHECK(!pluginBtn->icon().isNull());
+            CHECK(!sortBtn->icon().isNull());
             CHECK(newBtn->text().isEmpty());
             CHECK(refreshBtn->text().isEmpty());
+            CHECK(fontBtn->text().isEmpty());
+            CHECK(settingsBtn->text().isEmpty());
+            CHECK(pluginBtn->text().isEmpty());
+            CHECK(sortBtn->text().isEmpty());
+            CHECK(fontBtn->menu() != nullptr);
+            CHECK(fontBtn->menu()->actions().size() == 3);
+            CHECK(fontBtn->menu()->actions().at(0)->text().contains(QStringLiteral("增大字体")));
+            CHECK(fontBtn->menu()->actions().at(1)->text().contains(QStringLiteral("减小字体")));
+            CHECK(fontBtn->menu()->actions().at(2)->text().contains(QStringLiteral("重置字体")));
+            CHECK(fontBtn->menu()->actions().at(0)->shortcuts().size() >= 2);
+            CHECK(fontBtn->menu()->actions().at(1)->shortcuts().size() >= 2);
+            CHECK(fontBtn->menu()->actions().at(2)->shortcut() == QKeySequence(QStringLiteral("Ctrl+0")));
+            CHECK(sortBtn->menu() != nullptr);
+            CHECK(sortBtn->menu()->actions().size() == 3);
+            QAction *recentAct = mw.findChild<QAction *>(QStringLiteral("sortRecentAction"));
+            QAction *openedAct = mw.findChild<QAction *>(QStringLiteral("sortOpenedAction"));
+            QAction *nameAct = mw.findChild<QAction *>(QStringLiteral("sortNameAction"));
+            CHECK(recentAct && recentAct->isCheckable());
+            CHECK(openedAct && openedAct->isCheckable());
+            CHECK(nameAct && nameAct->isCheckable());
             const QRect newRect(newBtn->mapTo(&mw, QPoint(0, 0)), newBtn->size());
             const QRect refreshRect(refreshBtn->mapTo(&mw, QPoint(0, 0)), refreshBtn->size());
-            const QRect sortRect(sortCombo->mapTo(&mw, QPoint(0, 0)), sortCombo->size());
+            const QRect fontRect(fontBtn->mapTo(&mw, QPoint(0, 0)), fontBtn->size());
+            const QRect settingsRect(settingsBtn->mapTo(&mw, QPoint(0, 0)), settingsBtn->size());
+            const QRect pluginRect(pluginBtn->mapTo(&mw, QPoint(0, 0)), pluginBtn->size());
             const QRect searchRect(searchEdit->mapTo(&mw, QPoint(0, 0)), searchEdit->size());
+            const QRect sortRect(sortBtn->mapTo(&mw, QPoint(0, 0)), sortBtn->size());
             const QRect listRect(sessionList->mapTo(&mw, QPoint(0, 0)), sessionList->size());
             auto sameRow = [](const QRect &a, const QRect &b) {
                 return a.top() <= b.bottom() && b.top() <= a.bottom();
             };
             CHECK(sameRow(newRect, refreshRect));
-            CHECK(sameRow(newRect, sortRect));
+            CHECK(sameRow(newRect, fontRect));
+            CHECK(sameRow(newRect, settingsRect));
+            CHECK(sameRow(newRect, pluginRect));
+            CHECK(sameRow(searchRect, sortRect));
             CHECK(newRect.right() <= refreshRect.left());
-            CHECK(refreshRect.right() <= sortRect.left());
-            const int rowBottom = qMax(newRect.bottom(), qMax(refreshRect.bottom(), sortRect.bottom()));
+            CHECK(refreshRect.right() <= fontRect.left());
+            CHECK(fontRect.right() <= settingsRect.left());
+            CHECK(settingsRect.right() <= pluginRect.left());
+            CHECK(searchRect.right() <= sortRect.left());
+            const int rowBottom = qMax(pluginRect.bottom(), qMax(newRect.bottom(), refreshRect.bottom()));
+            CHECK(pluginRect.bottom() >= rowBottom);
             CHECK(searchRect.top() >= rowBottom);
-            CHECK(listRect.top() >= searchRect.bottom());
-        }
-        // Language is a submenu of View; Plugins moved into Settings.
-        bool foundSessionTop = false;
-        bool foundLanguageTop = false;
-        bool foundLanguageSub = false;
-        bool foundPluginAction = false;
-        bool foundViewMenu = false;
-        bool foundSettingsMenu = false;
-        bool foundFindInView = false;
-        for (QAction *a : mw.menuBar()->actions()) {
-            const QString t = a->text();
-            if (t == QStringLiteral("会话") || t == QStringLiteral("Session"))
-                foundSessionTop = true;
-            if (t.contains(QStringLiteral("语言")))
-                foundLanguageTop = true;
-            if (QMenu *menu = a->menu()) {
-                if (t.contains(QStringLiteral("视图"))) {
-                    foundViewMenu = true;
-                    for (QAction *sub : menu->actions()) {
-                        if (sub->menu() && sub->text().contains(QStringLiteral("语言")))
-                            foundLanguageSub = true;
-                        if (sub->text().contains(QStringLiteral("查找")) ||
-                            sub->text().contains(QStringLiteral("Find in")))
-                            foundFindInView = true;
-                    }
-                }
-                if (t.contains(QStringLiteral("设置"))) {
-                    foundSettingsMenu = true;
-                    for (QAction *sub : menu->actions()) {
-                        if (sub->text().contains(QStringLiteral("插件")))
-                            foundPluginAction = true;
-                    }
-                }
-            }
-        }
-        CHECK(foundViewMenu);
-        CHECK(!foundFindInView);
-        CHECK(foundSettingsMenu);
-        CHECK(foundLanguageSub);
-        CHECK(!foundLanguageTop);
-        CHECK(!foundSessionTop);
-        CHECK(foundPluginAction);
-        bool pluginButton = false;
-        for (QPushButton *b : mw.findChildren<QPushButton *>()) {
-            if (b->text().contains(QStringLiteral("插件")))
-                pluginButton = true;
-        }
-        CHECK(!pluginButton);
+            CHECK(sortRect.top() >= rowBottom);
+            CHECK(listRect.top() >= qMax(searchRect.bottom(), sortRect.bottom()));
 
-        // Theme submenu, runtime switching, icons and persistence.
-        bool foundThemeSub = false;
-        for (QAction *a : mw.menuBar()->actions()) {
-            if (a->menu() && a->text().contains(QStringLiteral("视图"))) {
-                for (QAction *sub : a->menu()->actions()) {
-                    if (sub->menu() && sub->text().contains(QStringLiteral("主题")))
-                        foundThemeSub = true;
-                }
-            }
+            // No menu bar or status bar remains; transient messages use toasts.
+            CHECK(mw.findChild<QMenuBar *>() == nullptr);
+            CHECK(mw.findChild<QStatusBar *>() == nullptr);
+            CHECK(mw.findChild<ada::ToastCenter *>() != nullptr);
+
+            nameAct->trigger();
+            CHECK(nameAct->isChecked());
+            ada::AppConfig sortSaved;
+            sortSaved.load();
+            CHECK(sortSaved.sessionSort == QStringLiteral("name"));
         }
-        CHECK(foundThemeSub);
+
+        // Runtime theme switching, icons and persistence.
         CHECK(mw.findChild<QPushButton *>() != nullptr);
         bool hasIconButton = false;
         for (QPushButton *b : mw.findChildren<QPushButton *>()) {
