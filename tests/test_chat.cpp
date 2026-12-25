@@ -958,6 +958,39 @@ int main(int argc, char **argv)
 
     tab.stop();
     hist.stop();
+    // Context usage pre-warning at 80% / 90% of the model window.
+    {
+        const QByteArray oldTokens = qgetenv("FAKE_PI_CONTEXT_TOKENS");
+        const QByteArray oldWindow = qgetenv("FAKE_PI_CONTEXT_WINDOW");
+        qputenv("FAKE_PI_CONTEXT_TOKENS", "850000");
+        qputenv("FAKE_PI_CONTEXT_WINDOW", "1000000");
+        ada::ChatTab warnTab(cfg, dir.filePath(QStringLiteral("sessions/--tmp--/warn.jsonl")));
+        warnTab.resize(900, 600);
+        warnTab.show();
+        warnTab.start();
+        CHECK(waitFor([&]() {
+            if (!warnTab.isProcessRunning())
+                return false;
+            for (int i = 0; i < warnTab.chatList()->size(); ++i) {
+                auto m = warnTab.chatList()->at(i);
+                if (m && m->role == ada::MsgRole::System &&
+                    m->text.contains(QStringLiteral("850000")) &&
+                    m->text.contains(QStringLiteral("1000000")) &&
+                    m->text.contains(QStringLiteral("接近模型上限")))
+                    return true;
+            }
+            return false;
+        }, 3000));
+        if (oldTokens.isEmpty())
+            qunsetenv("FAKE_PI_CONTEXT_TOKENS");
+        else
+            qputenv("FAKE_PI_CONTEXT_TOKENS", oldTokens);
+        if (oldWindow.isEmpty())
+            qunsetenv("FAKE_PI_CONTEXT_WINDOW");
+        else
+            qputenv("FAKE_PI_CONTEXT_WINDOW", oldWindow);
+    }
+
     std::printf("test_chat OK\n");
     return 0;
 }

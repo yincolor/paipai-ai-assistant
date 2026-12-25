@@ -2,6 +2,7 @@
 #include "core/config.h"
 #include "core/i18n.h"
 #include "core/pi_locator.h"
+#include "core/single_instance.h"
 #include "ui/pi_setup_dialog.h"
 #include "ui/app_icon.h"
 #include "ui/main_window.h"
@@ -16,9 +17,6 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("paipai-ai-assistant"));
     app.setApplicationVersion(QStringLiteral(APP_VERSION));
-    ada::initAppLogging();
-    ada::logInfo(QStringLiteral("启动 %1 %2").arg(app.applicationName(), app.applicationVersion()));
-
     ada::AppConfig cfg;
     cfg.load();
     if (!ada::i18nForcedByCli() && !cfg.language.trimmed().isEmpty())
@@ -26,8 +24,22 @@ int main(int argc, char **argv)
     app.setApplicationDisplayName(ada::T("派派AI助手", "Paipai AI Assistant"));
     ada::applyTheme(cfg.theme);
     ada::installAppIcon(&app);
-
     ada::applyAppFont(cfg.fontSize);
+
+    ada::SingleInstance instance;
+    if (!instance.tryAcquire()) {
+        if (!instance.notifyPrimary(400, 3)) {
+            QMessageBox::information(
+                nullptr,
+                ada::T("派派AI助手已在运行", "Paipai AI Assistant is already running"),
+                ada::T("已有一个派派AI助手实例正在运行，请切换到已打开的窗口。",
+                       "An instance of Paipai AI Assistant is already running. Please switch to that window."));
+        }
+        return 0;
+    }
+
+    ada::initAppLogging();
+    ada::logInfo(QStringLiteral("启动 %1 %2").arg(app.applicationName(), app.applicationVersion()));
 
     QString piCommand;
     QString piError;
@@ -54,5 +66,25 @@ int main(int argc, char **argv)
 
     ada::MainWindow window(cfg);
     window.show();
+
+    auto bringWindowToFront = [&window]() {
+        if (window.isMinimized())
+            window.showNormal();
+        else
+            window.show();
+        window.raise();
+        window.activateWindow();
+        QApplication::alert(&window, 0);
+    };
+    QObject::connect(&instance, &ada::SingleInstance::activationRequested, &window,
+                     [&instance, &bringWindowToFront]() {
+                         instance.takeActivationPending();
+                         ada::logInfo(QStringLiteral("收到新实例激活请求，将已有窗口置前"));
+                         bringWindowToFront();
+                     });
+    if (instance.takeActivationPending()) {
+        ada::logInfo(QStringLiteral("启动期间收到新实例激活请求，将已有窗口置前"));
+        bringWindowToFront();
+    }
     return app.exec();
 }

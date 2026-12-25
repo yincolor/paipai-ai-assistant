@@ -101,10 +101,24 @@ def main():
         elif typ == "get_available_thinking_levels":
             respond(rid, typ, True, {"levels": ["off", "low", "high"]})
         elif typ == "get_session_stats":
+            ctx_tokens = 42000
+            ctx_window = 100000
+            try:
+                env_tokens = int(os.environ.get("FAKE_PI_CONTEXT_TOKENS", "0"))
+                env_window = int(os.environ.get("FAKE_PI_CONTEXT_WINDOW", "0"))
+                if env_tokens > 0 and env_window > 0:
+                    ctx_tokens = env_tokens
+                    ctx_window = env_window
+            except ValueError:
+                pass
             respond(rid, typ, True, {
                 "tokens": {"total": 1234, "input": 1000, "output": 234},
                 "cost": 0.0123,
-                "contextUsage": {"percent": 42.0},
+                "contextUsage": {
+                    "tokens": ctx_tokens,
+                    "contextWindow": ctx_window,
+                    "percent": 100.0 * ctx_tokens / ctx_window,
+                },
             })
         elif typ == "get_commands":
             respond(rid, typ, True, {"commands": [

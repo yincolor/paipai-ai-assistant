@@ -8,6 +8,7 @@
 #include "core/markdown.h"
 #include "core/session_history.h"
 #include "core/session_store.h"
+#include "core/single_instance.h"
 
 #include <QCoreApplication>
 #include <QFile>
@@ -16,6 +17,7 @@
 #include <QTextStream>
 #include <QDir>
 #include <QFileInfo>
+#include <QElapsedTimer>
 
 #include <cstdio>
 
@@ -149,17 +151,38 @@ int main(int argc, char **argv)
         CHECK(ada::appLogPath() == QDir::cleanPath(logPath));
         ada::logInfo(QStringLiteral("log-test-info"));
         ada::logError(QStringLiteral("log-test-error"));
-        if (oldLog.isEmpty())
-            qunsetenv("ADA_LOG_FILE");
-        else
-            qputenv("ADA_LOG_FILE", oldLog);
         QFile lf(logPath);
         CHECK(lf.open(QIODevice::ReadOnly));
         const QByteArray logged = lf.readAll();
+        lf.close();
         CHECK(logged.contains("log-test-info"));
         CHECK(logged.contains("[INFO]"));
         CHECK(logged.contains("log-test-error"));
         CHECK(logged.contains("[ERROR]"));
+
+        // Exceeding 5MB rotates to max-suffix + 1 without renaming old backups.
+        for (int n = 1; n <= 6; ++n) {
+            QFile big(logPath);
+            CHECK(big.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            CHECK(big.write(QByteArray(5 * 1024 * 1024 + 1, 'x')) == 5 * 1024 * 1024 + 1);
+            big.close();
+            ada::logInfo(QStringLiteral("rotate-%1").arg(n));
+            if (n == 2) {
+                CHECK(QFileInfo(logPath + QStringLiteral(".1")).exists());
+                CHECK(QFileInfo(logPath + QStringLiteral(".2")).exists());
+                CHECK(!QFileInfo(logPath + QStringLiteral(".3")).exists());
+            }
+        }
+        // Six rotations produce .2 ... .6; oldest .1 is removed to keep five backups.
+        CHECK(!QFileInfo(logPath + QStringLiteral(".1")).exists());
+        for (int n = 2; n <= 6; ++n)
+            CHECK(QFileInfo(logPath + QStringLiteral(".") + QString::number(n)).exists());
+        CHECK(!QFileInfo(logPath + QStringLiteral(".7")).exists());
+        CHECK(QFileInfo(logPath).size() < 1024);
+        if (oldLog.isEmpty())
+            qunsetenv("ADA_LOG_FILE");
+        else
+            qputenv("ADA_LOG_FILE", oldLog);
     }
 
     // Pi command discovery and validation.
@@ -606,6 +629,55 @@ int main(int argc, char **argv)
     txt.close();
     CHECK(!ada::Attachments::load(txtPath, &att, &attErr));
     CHECK(!attErr.isEmpty());
+
+    // Single-instance lock, activation forwarding, and release on exit.
+    {
+        QTemporaryDir runDir;
+        CHECK(runDir.isValid());
+        const QString lockPath = runDir.filePath(QStringLiteral("instance.lock"));
+        const QString serverName = QStringLiteral("ada-test-single-%1")
+                                       .arg(QCoreApplication::applicationPid());
+        bool releasedLockReacquired = false;
+        {
+            ada::SingleInstance first(lockPath, serverName);
+            CHECK(first.tryAcquire());
+            ada::SingleInstance second(lockPath, serverName);
+            CHECK(!second.tryAcquire());
+
+            // An activation request received before a receiver is connected
+            // is kept pending for the startup path to consume later.
+            CHECK(second.notifyPrimary(500, 2));
+            bool pending = false;
+            QElapsedTimer timer;
+            timer.start();
+            while (timer.elapsed() < 2000) {
+                if (first.takeActivationPending()) {
+                    pending = true;
+                    break;
+                }
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+            }
+            CHECK(pending);
+
+            bool activated = false;
+            QObject::connect(&first, &ada::SingleInstance::activationRequested, &first,
+                             [&first, &activated]() {
+                                 activated = true;
+                                 first.takeActivationPending();
+                             });
+            CHECK(second.notifyPrimary(500, 2));
+            timer.restart();
+            while (!activated && timer.elapsed() < 2000)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+            CHECK(activated);
+            CHECK(!first.takeActivationPending());
+        }
+        {
+            ada::SingleInstance third(lockPath, serverName);
+            releasedLockReacquired = third.tryAcquire();
+        }
+        CHECK(releasedLockReacquired);
+    }
 
     std::printf("test_core OK\n");
     return 0;

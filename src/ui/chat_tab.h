@@ -274,6 +274,7 @@ private:
 
     QTimer *m_streamTimer = nullptr;
     bool m_compactPending = false;
+    int m_lastContextWarningLevel = 0;
     QString m_foldMode = QStringLiteral("errors");
     QHash<QString, ChatMessagePtr> m_toolCards;
     QHash<QString, qint64> m_toolStartMs;

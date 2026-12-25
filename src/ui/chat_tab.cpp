@@ -2539,11 +2539,73 @@ void ChatTab::requestStats()
                            .arg(total).arg(input).arg(output)
                            .arg(cost, 0, 'f', 4);
         const QJsonObject ctx = data.value(QStringLiteral("contextUsage")).toObject();
-        const double pct = ctx.value(QStringLiteral("percent")).toDouble();
+        const QJsonValue tokensVal = ctx.value(QStringLiteral("tokens"));
+        const QJsonValue windowVal = ctx.value(QStringLiteral("contextWindow"));
+        const QJsonValue percentVal = ctx.value(QStringLiteral("percent"));
+        qint64 ctxTokens = -1;
+        qint64 ctxWindow = 0;
+        double pct = 0.0;
+        if (tokensVal.isDouble())
+            ctxTokens = static_cast<qint64>(tokensVal.toDouble());
+        if (windowVal.isDouble())
+            ctxWindow = static_cast<qint64>(windowVal.toDouble());
+        if (percentVal.isDouble())
+            pct = percentVal.toDouble();
+        if (ctxTokens >= 0 && ctxWindow > 0 && pct <= 0.0)
+            pct = 100.0 * static_cast<double>(ctxTokens) / static_cast<double>(ctxWindow);
+
+        if (!ctx.isEmpty()) {
+            const QString tokensText = tokensVal.isDouble() ? QString::number(ctxTokens)
+                                                             : QStringLiteral("null");
+            const QString windowText = windowVal.isDouble() ? QString::number(ctxWindow)
+                                                             : QStringLiteral("null");
+            const QString percentText = percentVal.isDouble()
+                                            ? QString::number(pct, 'f', 1)
+                                            : QStringLiteral("null");
+            logInfo(QStringLiteral("contextUsage: tokens=%1 contextWindow=%2 percent=%3")
+                        .arg(tokensText, windowText, percentText));
+        }
+
+        const bool nearLimit = ctxTokens >= 0 && ctxWindow > 0 && pct >= 80.0;
         if (pct > 0.0)
             text += QStringLiteral(" · ctx %1%").arg(pct, 0, 'f', 0);
-        if (m_statsLabel)
+        if (nearLimit)
+            text += QStringLiteral(" ⚠");
+        if (m_statsLabel) {
+            if (nearLimit) {
+                m_statsLabel->setToolTip(
+                    T("当前上下文已使用 %1 / %2 tokens（%3%），接近模型上限。请提前压缩上下文或切换模型。",
+                      "Current context uses %1 / %2 tokens (%3%), close to the model limit. Compact early or switch models.")
+                        .arg(ctxTokens).arg(ctxWindow).arg(pct, 0, 'f', 1));
+            } else {
+                m_statsLabel->setToolTip(T("会话 token / 成本统计", "Session token / cost stats"));
+            }
             m_statsLabel->setText(text);
+        }
+
+        if (ctxTokens >= 0 && ctxWindow > 0) {
+            const int level = pct >= 90.0 ? 2 : (pct >= 80.0 ? 1 : 0);
+            if (level > m_lastContextWarningLevel) {
+                m_lastContextWarningLevel = level;
+                const QString warning =
+                    level >= 2
+                        ? T("⚠ 上下文已使用 %1 / %2 tokens（%3%），非常接近模型上限。请立即压缩上下文、切换更大上下文模型，或新建会话，避免后续压缩失败。",
+                            "⚠ Context uses %1 / %2 tokens (%3%), very close to the model limit. Compact now, switch to a larger-context model, or start a new session to avoid compaction failure.")
+                              .arg(ctxTokens).arg(ctxWindow).arg(pct, 0, 'f', 1)
+                        : T("⚠ 上下文已使用 %1 / %2 tokens（%3%），已接近模型上限。建议提前压缩上下文，或准备切换模型/新建会话。",
+                            "⚠ Context uses %1 / %2 tokens (%3%), approaching the model limit. Consider compacting early or switching models / starting a new session.")
+                              .arg(ctxTokens).arg(ctxWindow).arg(pct, 0, 'f', 1);
+                appendSystemMessage(warning);
+                logWarning(QStringLiteral("上下文接近模型上限: tokens=%1 contextWindow=%2 percent=%3")
+                               .arg(ctxTokens).arg(ctxWindow).arg(pct, 0, 'f', 1));
+            } else if (pct < 75.0 && m_lastContextWarningLevel > 0) {
+                m_lastContextWarningLevel = 0;
+            }
+        } else if (!ctx.isEmpty() && (!tokensVal.isDouble() || tokensVal.isNull())) {
+            // After compaction or before the first usage report, reset so a
+            // future crossing of the threshold warns again.
+            m_lastContextWarningLevel = 0;
+        }
     });
 }
 

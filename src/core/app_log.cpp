@@ -9,7 +9,10 @@
 #include <QMutex>
 #include <QThread>
 
+#include <algorithm>
 #include <cstdio>
+#include <utility>
+#include <vector>
 #include <cstdlib>
 #include <mutex>
 
@@ -29,7 +32,7 @@ QString resolveLogPath()
     if (!overridePath.trimmed().isEmpty())
         return QDir::cleanPath(QFileInfo(QString::fromLocal8Bit(overridePath)).absoluteFilePath());
     const QString dir = QFileInfo(AppConfig::configPath()).absolutePath();
-    return QDir(dir).filePath(QStringLiteral("app.log"));
+    return QDir(dir).filePath(QStringLiteral("logs/app.log"));
 }
 
 QString levelName(QtMsgType type)
@@ -64,11 +67,49 @@ void appendLine(const QString &level, const QString &message)
     const QFileInfo info(path);
     QDir().mkpath(info.absolutePath());
 
-    constexpr qint64 kMaxLogSize = 2 * 1024 * 1024;
+    constexpr qint64 kMaxLogSize = 5 * 1024 * 1024;
+    constexpr int kMaxLogBackups = 5;
     if (info.exists() && info.size() > kMaxLogSize) {
-        const QString rotated = path + QStringLiteral(".1");
-        QFile::remove(rotated);
-        QFile::rename(path, rotated);
+        const QString fileName = info.fileName();
+        const QString prefix = fileName + QLatin1Char('.');
+        const QDir dir(info.absolutePath());
+        int maxBackup = 0;
+        std::vector<std::pair<int, QString>> backups;
+        const QStringList entries = dir.entryList(QDir::Files | QDir::NoDotAndDotDot);
+        for (const QString &entry : entries) {
+            if (!entry.startsWith(prefix))
+                continue;
+            const QString suffix = entry.mid(prefix.size());
+            bool digitsOnly = !suffix.isEmpty();
+            for (const QChar ch : suffix) {
+                if (!ch.isDigit()) {
+                    digitsOnly = false;
+                    break;
+                }
+            }
+            if (!digitsOnly)
+                continue;
+            bool ok = false;
+            const int number = suffix.toInt(&ok);
+            if (!ok || number <= 0)
+                continue;
+            backups.emplace_back(number, dir.filePath(entry));
+            maxBackup = qMax(maxBackup, number);
+        }
+
+        // Only rename the current log; never rename existing historical logs,
+        // so their original modification times are preserved.
+        const QString backupPath = dir.filePath(prefix + QString::number(maxBackup + 1));
+        QFile::rename(path, backupPath);
+        backups.emplace_back(maxBackup + 1, backupPath);
+
+        if (static_cast<int>(backups.size()) > kMaxLogBackups) {
+            std::sort(backups.begin(), backups.end(),
+                      [](const auto &a, const auto &b) { return a.first < b.first; });
+            const int removeCount = static_cast<int>(backups.size()) - kMaxLogBackups;
+            for (int i = 0; i < removeCount; ++i)
+                QFile::remove(backups[static_cast<size_t>(i)].second);
+        }
     }
 
     QFile f(path);

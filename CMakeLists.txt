@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(paipai-ai-assistant VERSION 2.2.2 LANGUAGES C CXX)
+project(paipai-ai-assistant VERSION 2.2.3 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -13,7 +13,7 @@ if(ADA_ASAN)
     add_link_options(-fsanitize=address,undefined)
 endif()
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Svg)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Svg Network)
 
 add_library(ada_core STATIC
     third_party/md4c/md4c.c
@@ -31,12 +31,13 @@ add_library(ada_core STATIC
     src/core/session_store.h src/core/session_store.cpp
     src/core/session_history.h src/core/session_history.cpp
     src/core/chat_model.h src/core/chat_model.cpp
+    src/core/single_instance.h src/core/single_instance.cpp
 )
 target_include_directories(ada_core PUBLIC src third_party/md4c)
 target_include_directories(ada_core PRIVATE third_party/simdjson)
 target_compile_options(ada_core PRIVATE -w)
 target_compile_options(ada_core PRIVATE $<$<COMPILE_LANGUAGE:C>:-std=c11>)
-target_link_libraries(ada_core PUBLIC Qt6::Core Qt6::Gui)
+target_link_libraries(ada_core PUBLIC Qt6::Core Qt6::Gui Qt6::Network)
 
 add_executable(paipai-ai-assistant
     assets/app_icon.qrc
@@ -60,6 +61,7 @@ enable_testing()
 add_executable(test_core tests/test_core.cpp)
 target_link_libraries(test_core PRIVATE ada_core Qt6::Core Qt6::Gui)
 add_test(NAME test_core COMMAND test_core)
+set_tests_properties(test_core PROPERTIES ENVIRONMENT "ADA_LOG_FILE=${CMAKE_CURRENT_BINARY_DIR}/test_app.log")
 add_executable(test_chat tests/test_chat.cpp
     assets/app_icon.qrc
     assets/icons/icons.qrc
@@ -76,7 +78,7 @@ add_executable(test_chat tests/test_chat.cpp
 target_link_libraries(test_chat PRIVATE ada_core Qt6::Widgets Qt6::Svg)
 target_compile_definitions(test_chat PRIVATE FAKE_PI_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/tests/fake_pi.py")
 add_test(NAME test_chat COMMAND test_chat)
-set_tests_properties(test_chat PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+set_tests_properties(test_chat PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;ADA_LOG_FILE=${CMAKE_CURRENT_BINARY_DIR}/test_app.log")
 
 add_executable(test_ui tests/test_ui.cpp
     assets/icons/icons.qrc
@@ -86,4 +88,4 @@ add_executable(test_ui tests/test_ui.cpp
     src/ui/pi_setup_dialog.h src/ui/pi_setup_dialog.cpp)
 target_link_libraries(test_ui PRIVATE ada_core Qt6::Widgets Qt6::Svg)
 add_test(NAME test_ui COMMAND test_ui)
-set_tests_properties(test_ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+set_tests_properties(test_ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;ADA_LOG_FILE=${CMAKE_CURRENT_BINARY_DIR}/test_app.log")
