@@ -2,6 +2,7 @@
 #include "core/app_log.h"
 #include "core/config.h"
 #include "core/pi_locator.h"
+#include "core/pi_runtime.h"
 #include "core/util.h"
 #include "core/i18n.h"
 #include "core/chat_model.h"
@@ -263,6 +264,52 @@ int main(int argc, char **argv)
         CHECK(shellDirs.size() == 2);
         CHECK(shellDirs.at(0) == QStringLiteral("/tmp/pi-a"));
         CHECK(shellDirs.at(1) == QStringLiteral("/tmp/pi-b"));
+
+        // A pi script with `#!/usr/bin/env <tool>` must find a custom tool
+        // (like node) through the interactive shell PATH when the desktop PATH
+        // lacks that directory. Validation retries with the shell PATH, and
+        // the runtime environment reuses the cached result.
+        {
+            ada::piClearRuntimeShellPathCache();
+            const QString piEnvDir = home.filePath(QStringLiteral("env-pi"));
+            const QString nodeDir = home.filePath(QStringLiteral("custom-node/bin"));
+            CHECK(QDir().mkpath(piEnvDir));
+            CHECK(QDir().mkpath(nodeDir));
+            const QString piEnvScript = QDir(piEnvDir).filePath(QStringLiteral("pi-env"));
+            const QString fakeNode = QDir(nodeDir).filePath(QStringLiteral("ada-test-node"));
+            CHECK(writeScript(fakeNode, "#!/bin/sh\necho fake-node\n", true));
+            CHECK(writeScript(piEnvScript, "#!/usr/bin/env ada-test-node\n", true));
+
+            const QString nodeShell = home.filePath(QStringLiteral("node-shell"));
+            const QByteArray nodeShellBody =
+                "#!/bin/sh\nprintf 'startup noise\\n__ADA_PI_PATH_BEGIN__" +
+                QDir::cleanPath(nodeDir).toUtf8() +
+                ":/usr/bin:/bin__ADA_PI_PATH_END__\\n'\n";
+            CHECK(writeScript(nodeShell, nodeShellBody, true));
+
+            qputenv("SHELL", nodeShell.toUtf8());
+            CHECK(ada::piValidateCommand(piEnvScript, &err));
+            CHECK(err.isEmpty());
+            const QProcessEnvironment envWithShell =
+                ada::piEnvironmentForProgram(piEnvScript, base);
+            const QStringList envPathDirs =
+                envWithShell.value(QStringLiteral("PATH")).split(QLatin1Char(':'));
+            CHECK(envPathDirs.size() >= 3);
+            CHECK(envPathDirs.first() == QDir::cleanPath(piEnvDir));
+            CHECK(envPathDirs.contains(QDir::cleanPath(nodeDir)));
+
+            ada::piClearRuntimeShellPathCache();
+            const ada::PiRuntimeCheckResult check = ada::checkPiRuntime(piEnvScript);
+            CHECK(check.ok);
+            CHECK(check.command == QDir::cleanPath(piEnvScript));
+            CHECK(check.error.isEmpty());
+
+            ada::piClearRuntimeShellPathCache();
+            if (oldShell.isEmpty())
+                qunsetenv("SHELL");
+            else
+                qputenv("SHELL", oldShell);
+        }
     }
 
     // Terminal/extension text sanitizer strips ANSI/CR and control chars.

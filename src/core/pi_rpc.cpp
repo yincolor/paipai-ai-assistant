@@ -1,6 +1,6 @@
 #include "pi_rpc.h"
 #include "app_log.h"
-#include "pi_locator.h"
+#include "pi_runtime.h"
 
 #include <QDir>
 #include <QFileInfo>

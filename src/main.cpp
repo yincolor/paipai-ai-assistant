@@ -1,7 +1,7 @@
 #include "core/app_log.h"
 #include "core/config.h"
 #include "core/i18n.h"
-#include "core/pi_locator.h"
+#include "core/pi_runtime.h"
 #include "core/single_instance.h"
 #include "ui/pi_setup_dialog.h"
 #include "ui/app_icon.h"
@@ -42,16 +42,17 @@ int main(int argc, char **argv)
     ada::logInfo(QStringLiteral("启动 %1 %2").arg(app.applicationName(), app.applicationVersion()));
 
     QString piCommand;
-    QString piError;
-    if (!ada::piResolveConfiguredCommand(cfg.piCommand, &piCommand, &piError)) {
-        ada::logWarning(QStringLiteral("pi 命令校验失败: ") + piError);
-        const QStringList candidates = ada::piDiscoverCandidates(QStringLiteral("pi"));
-        ada::PiSetupDialog dialog(candidates, piError);
+    const ada::PiRuntimeCheckResult piCheck = ada::checkPiRuntime(cfg.piCommand);
+    if (!piCheck.ok) {
+        ada::logWarning(QStringLiteral("pi 命令校验失败: ") + piCheck.error);
+        ada::PiSetupDialog dialog(piCheck.candidates, piCheck.error);
         if (dialog.exec() != QDialog::Accepted || dialog.selectedCommand().isEmpty()) {
             ada::logInfo(QStringLiteral("用户取消 pi 命令选择，退出"));
             return 0;
         }
         piCommand = dialog.selectedCommand();
+    } else {
+        piCommand = piCheck.command;
     }
     if (piCommand != cfg.piCommand) {
         cfg.piCommand = piCommand;

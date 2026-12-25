@@ -1,6 +1,5 @@
 #pragma once
 
-#include <QProcessEnvironment>
 #include <QString>
 #include <QStringList>
 
@@ -22,19 +21,7 @@ QStringList piFindCandidatesInDirs(const QString &program,
 // Common user directories followed by the interactive shell PATH.
 QStringList piDiscoverCandidates(const QString &program = QStringLiteral("pi"));
 
-bool piValidateCommand(const QString &command, QString *errorOut = nullptr,
-                       int timeoutMs = 5000);
-
-// Validate the configured command and return an absolute executable path when
-// the configured command is a bare executable name without extra arguments.
-bool piResolveConfiguredCommand(const QString &command, QString *resolvedOut = nullptr,
-                                QString *errorOut = nullptr,
-                                int timeoutMs = 5000);
-
-// Child process environment with the executable's directory prepended to PATH,
-// so scripts like `#!/usr/bin/env node` can find their interpreter next to pi.
-QProcessEnvironment piEnvironmentForProgram(
-    const QString &program,
-    const QProcessEnvironment &base = QProcessEnvironment::systemEnvironment());
+// Validation, runtime environment construction, and the startup pi/node check
+// live in pi_runtime.h.
 
 } // namespace ada

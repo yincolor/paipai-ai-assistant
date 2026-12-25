@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(paipai-ai-assistant VERSION 2.3.1 LANGUAGES C CXX)
+project(paipai-ai-assistant VERSION 2.3.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,6 +27,7 @@ add_library(ada_core STATIC
     src/core/markdown.h src/core/markdown.cpp
     src/core/pi_rpc.h src/core/pi_rpc.cpp
     src/core/pi_locator.h src/core/pi_locator.cpp
+    src/core/pi_runtime.h src/core/pi_runtime.cpp
     src/core/session_state.h src/core/session_state.cpp
     src/core/session_store.h src/core/session_store.cpp
     src/core/session_history.h src/core/session_history.cpp

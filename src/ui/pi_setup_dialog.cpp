@@ -1,7 +1,7 @@
 #include "pi_setup_dialog.h"
 
 #include "core/i18n.h"
-#include "core/pi_locator.h"
+#include "core/pi_runtime.h"
 
 #include <QApplication>
 #include <QButtonGroup>
