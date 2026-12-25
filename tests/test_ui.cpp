@@ -61,14 +61,30 @@ int main(int argc, char **argv)
             QStringLiteral("stop"),
             QStringLiteral("terminal"), QStringLiteral("thinking"), QStringLiteral("tool"),
             QStringLiteral("warning")};
+        auto checkIconRenders = [](const QIcon &icon) {
+            if (icon.isNull())
+                return false;
+            const QPixmap pm = icon.pixmap(QSize(18, 18));
+            if (pm.isNull() || pm.width() <= 0 || pm.height() <= 0)
+                return false;
+            const QImage img = pm.toImage().convertToFormat(QImage::Format_ARGB32);
+            for (int y = 0; y < img.height(); ++y) {
+                const QRgb *line = reinterpret_cast<const QRgb *>(img.constScanLine(y));
+                for (int x = 0; x < img.width(); ++x) {
+                    if (qAlpha(line[x]) > 0)
+                        return true;
+                }
+            }
+            return false;
+        };
         for (const QString &name : iconNames)
-            CHECK(!ada::themeIcon(name).isNull());
+            CHECK(checkIconRenders(ada::themeIcon(name)));
         CHECK(ada::applyTheme(QStringLiteral("dark")));
         CHECK(ada::isDarkTheme());
         CHECK(ada::themeColors().userBar == QColor(0x34, 0xd3, 0x99));
         CHECK(ada::themeColors().userBg == QColor(0x14, 0x3a, 0x27));
         for (const QString &name : iconNames)
-            CHECK(!ada::themeIcon(name).isNull());
+            CHECK(checkIconRenders(ada::themeIcon(name)));
         CHECK(!ada::applyTheme(QStringLiteral("light")));
         CHECK(!ada::isDarkTheme());
     }

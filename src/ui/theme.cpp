@@ -7,9 +7,13 @@
 #include <QFontDatabase>
 #include <QFontInfo>
 #include <QHash>
+#include <QIconEngine>
+#include <QPainter>
 #include <QPalette>
+#include <QPixmap>
 #include <QStyle>
 #include <QStyleFactory>
+#include <QSvgRenderer>
 
 namespace ada {
 namespace {
@@ -19,6 +23,99 @@ QPalette g_systemPalette;
 ThemeMode g_mode = ThemeMode::System;
 bool g_dark = false;
 QHash<QString, QIcon> g_iconCache;
+
+// Renders bundled SVG icons with QSvgRenderer directly. Relying on QIcon(path)
+// requires the optional qsvgicon icon-engine plugin, which is packaged
+// separately on newer distributions (e.g. Debian's qt6-svg-plugins, notably
+// missing in minimal installs/Qt 6.10 environments), causing buttons to lose
+// all icons. QtSvg itself is already a required link dependency.
+class SvgIconEngine final : public QIconEngine {
+public:
+    explicit SvgIconEngine(const QString &path)
+        : m_path(path)
+    {
+    }
+
+    QIconEngine *clone() const override
+    {
+        return new SvgIconEngine(m_path);
+    }
+
+    QString key() const override
+    {
+        return QStringLiteral("ada-svg:") + m_path;
+    }
+
+    bool isNull() override
+    {
+        return !QFile::exists(m_path);
+    }
+
+    QSize actualSize(const QSize &size, QIcon::Mode, QIcon::State) override
+    {
+        return size;
+    }
+
+    QList<QSize> availableSizes(QIcon::Mode, QIcon::State) override
+    {
+        return {QSize(16, 16), QSize(20, 20), QSize(24, 24),
+                QSize(32, 32), QSize(48, 48), QSize(64, 64)};
+    }
+
+    void paint(QPainter *painter, const QRect &rect, QIcon::Mode mode,
+               QIcon::State) override
+    {
+        if (!painter || rect.isEmpty())
+            return;
+        render(painter, QRectF(rect), mode);
+    }
+
+    QPixmap pixmap(const QSize &size, QIcon::Mode mode, QIcon::State state) override
+    {
+        return scaledPixmap(size, mode, state, 1.0);
+    }
+
+    QPixmap scaledPixmap(const QSize &size, QIcon::Mode mode, QIcon::State state,
+                         qreal scale) override
+    {
+        if (size.isEmpty())
+            return {};
+        const qreal factor = scale > 0.0 ? scale : 1.0;
+        const QSize pixelSize(qMax(1, qRound(size.width() * factor)),
+                              qMax(1, qRound(size.height() * factor)));
+        QPixmap pm(pixelSize);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        render(&p, QRectF(QPointF(0, 0), QSizeF(pixelSize)), mode);
+        p.end();
+        pm.setDevicePixelRatio(factor);
+        return pm;
+    }
+
+private:
+    void render(QPainter *painter, const QRectF &target, QIcon::Mode mode) const
+    {
+        QSvgRenderer renderer(m_path);
+        if (!renderer.isValid())
+            return;
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
+        if (mode == QIcon::Disabled)
+            painter->setOpacity(painter->opacity() * 0.4);
+        renderer.render(painter, target);
+        painter->restore();
+    }
+
+    QString m_path;
+};
+
+QIcon makeSvgIcon(const QString &path)
+{
+    if (!QFile::exists(path))
+        return QIcon();
+    return QIcon(new SvgIconEngine(path));
+}
 
 ThemeColors makeColors(bool dark)
 {
@@ -246,7 +343,7 @@ QIcon themeIcon(const QString &name)
     }
     QIcon icon;
     if (QFile::exists(path))
-        icon = QIcon(path);
+        icon = makeSvgIcon(path);
     else {
         // Fallback to the opposite theme so a missing icon never becomes an empty button.
         const QString other = g_dark ? QStringLiteral("light") : QStringLiteral("dark");
@@ -257,7 +354,7 @@ QIcon themeIcon(const QString &name)
                 alt = altSuffix;
         }
         if (QFile::exists(alt))
-            icon = QIcon(alt);
+            icon = makeSvgIcon(alt);
     }
     g_iconCache.insert(key, icon);
     return icon;
